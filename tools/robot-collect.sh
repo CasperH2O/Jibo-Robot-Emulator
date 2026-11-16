@@ -1,0 +1,89 @@
+#!/bin/sh
+# Collect hardware-facing facts from a real robot, to model its virtual hardware on.
+#
+# Read-only: it only lists and reads. It prints no credentials, keys, Wi-Fi settings, photos
+# or identity values (for those files only the field names), and masks MAC addresses.
+# Still, read the output before you share it.
+#
+#   ssh root@<robot> 'sh -s' < tools/robot-collect.sh > robot-facts.txt
+#
+# Works with the robot's BusyBox shell. Takes under a minute.
+
+section() { echo; echo "=== $1"; }
+show() { for f in "$@"; do [ -e "$f" ] && { echo "--- $f"; cat "$f" 2>&1; }; done; }
+keys() {  # field names and value types of a JSON file, never the values
+    [ -f "$1" ] || { echo "$1: absent"; return; }
+    node -e 'var j=JSON.parse(require("fs").readFileSync(process.argv[1]));
+             Object.keys(j).forEach(function(k){console.log("  "+k+": "+typeof j[k])})' "$1" 2>&1 |
+        sed "s|^|$1 |"
+}
+
+{
+section "system"
+uname -r; uname -m
+cat /proc/cmdline
+/usr/bin/jibo-getmode 2>&1
+show /etc/jibo-release /etc/os-release /usr/local/etc/jibo-release 2>/dev/null
+cat /proc/uptime; cat /proc/loadavg
+grep -c processor /proc/cpuinfo; grep MemTotal /proc/meminfo
+
+section "disk"
+cat /proc/partitions
+cat /proc/mounts
+df -k 2>&1
+
+section "sound"
+show /proc/asound/cards /proc/asound/pcm /proc/asound/devices
+for card in /proc/asound/card[0-9]*; do
+    n=${card##*card}
+    echo "--- mixer controls of card $n"; amixer -c "$n" scontrols 2>&1
+    for stream in "$card"/pcm*/sub0/hw_params; do echo "--- $stream"; cat "$stream" 2>&1; done
+done
+
+section "input devices"
+cat /proc/bus/input/devices
+
+section "device nodes"
+ls -l /dev/ttyTHS* /dev/ttyS* /dev/spidev* /dev/i2c-* /dev/watchdog* /dev/video* /dev/fb* \
+      /dev/uinput /dev/rtc* 2>&1
+ls -l /dev/input /dev/snd 2>&1
+
+section "sysfs: thermal, hwmon, backlight, gpio"
+for z in /sys/class/thermal/thermal_zone*; do echo "$z type=$(cat "$z/type" 2>&1) temp=$(cat "$z/temp" 2>&1)"; done
+for h in /sys/class/hwmon/hwmon*; do
+    echo "--- $h name=$(cat "$h/name" "$h/device/name" 2>/dev/null | head -1)"
+    for f in "$h"/*_input "$h"/pwm* "$h"/device/*_input "$h"/device/pwm*; do
+        [ -f "$f" ] && echo "$f=$(cat "$f" 2>&1)"
+    done
+done
+for b in /sys/class/backlight/*; do echo "$b brightness=$(cat "$b/brightness" 2>&1) max=$(cat "$b/max_brightness" 2>&1)"; done
+ls /sys/class/gpio 2>&1
+cat /sys/kernel/debug/gpio 2>&1 | head -80
+
+section "kernel modules"
+cat /proc/modules 2>&1 | awk '{print $1, $2}'
+
+section "network interfaces (names and state only)"
+for i in /sys/class/net/*; do echo "${i##*/} $(cat "$i/operstate" 2>&1)"; done
+netstat -ltn 2>&1
+
+section "processes"
+ps 2>&1
+
+section "service registry"
+(curl -s -m 5 http://127.0.0.1:8181/registry || wget -q -T 5 -O - http://127.0.0.1:8181/registry) 2>&1
+echo
+
+section "display"
+grep -E "driver|Driver|Virtual screen|Mode|Rotat|\(EE\)" /var/log/Xorg.0.log 2>&1 | head -40
+DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority xdpyinfo 2>&1 | grep -E "dimensions|resolution|depth of root"
+
+section "per-robot state (names only)"
+ls -la /var/jibo 2>&1 | awk '{print $1, $3, $4, $5, $NF}'
+show /var/jibo/mode.json
+keys /var/jibo/identity.json
+keys /var/jibo/credentials.json
+
+section "boot log (first 300 lines)"
+dmesg 2>&1 | head -300
+} 2>&1 | sed 's/\([0-9a-fA-F]\{2\}:\)\{5\}[0-9a-fA-F]\{2\}/xx:xx:xx:xx:xx:xx/g'
