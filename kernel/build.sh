@@ -18,6 +18,25 @@ chmod +x "$SYS/wrappers/host-cc"
 export KBUILD_BUILD_USER=robot-emulator KBUILD_BUILD_HOST=qemu KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP='2026-11-16 00:00:00 UTC'
 cd "$SYS/linux-3.10.104"
+# Our stand-in drivers (kernel/stubs) are built as part of the kernel, from drivers/vhw.
+rm -rf drivers/vhw
+mkdir drivers/vhw
+cp "$HERE"/stubs/*.c "$HERE/stubs/Kconfig" "$HERE/stubs/Makefile" drivers/vhw/
+grep -q 'drivers/vhw/Kconfig' drivers/Kconfig ||
+  sed -i 's|^endmenu$|source "drivers/vhw/Kconfig"\n\nendmenu|' drivers/Kconfig
+grep -q 'vhw/' drivers/Makefile || echo 'obj-$(CONFIG_VHW_BOARD) += vhw/' >> drivers/Makefile
+# Small changes to existing kernel files; each patch says why. Applied once.
+for change in "$HERE"/patches/*.patch; do
+  if patch -p1 -N -s --dry-run < "$change" > /dev/null 2>&1; then
+    patch -p1 -N -s < "$change"
+  elif ! patch -p1 -R -s --dry-run < "$change" > /dev/null 2>&1; then
+    echo "kernel/patches/$(basename "$change") does not apply" >&2; exit 1
+  fi
+done
+# Thermal zones would otherwise add hwmon devices of their own and shift the hwmonN numbers;
+# the stand-in driver registers the robot's seven hwmon devices itself.
+sed -i 's/^\tdepends on HWMON=y || HWMON=THERMAL$/\tdepends on (HWMON=y || HWMON=THERMAL) \&\& !VHW_BOARD/' \
+  drivers/thermal/Kconfig
 opts=(O="$OUT" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- HOSTCC="$SYS/wrappers/host-cc")
 make "${opts[@]}" vexpress_defconfig
 while read -r action name value; do

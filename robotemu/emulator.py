@@ -1,33 +1,53 @@
 """Start, stop and talk to a virtual robot."""
-import fcntl
 import json
 import os
-import re
 import select
-import shlex
+import signal
 import socket
 import subprocess
 import sys
 import termios
 import time
 import tty
-import uuid
+import urllib.error
+import urllib.request
 
-from . import disk
-from .paths import SYSTEM
+from . import disk, initramfs, overrides
+from .paths import REPO, SYSTEM
 
 QEMU = SYSTEM / 'host/usr/bin/qemu-system-arm'
 QEMU_LIBS = SYSTEM / 'host/usr/lib/x86_64-linux-gnu'
 BOOT = SYSTEM / 'kernel/arch/arm/boot'
-INITRAMFS = SYSTEM / 'vhw/initramfs.cpio'
 GUEST_ADDRESS = '172.24.84.101'  # the robot's own static eth0 address
-# host port -> guest port; all bound to 127.0.0.1
-FORWARDS = {2222: 22, 8181: 8181, 8585: 8585}
+# The robot's ports are reachable on the host's loopback address at PORT_BASE + port, so a
+# virtual robot does not collide with other software that uses the robot's port numbers.
+PORT_BASE = 20000
+GUEST_PORTS = (22, 4111, 8001, 8088, 8089, 8090, 8160, 8181, 8282, 8338, 8383, 8484, 8485, 8486,
+               8488, 8489, 8585, 8588, 8668, 8778, 8779, 8888, 10004, 10005, 10015, 10321)
+
+
+def host_port(guest_port):
+    return PORT_BASE + guest_port
+
+
+BRIDGE_PORT = 8290  # the host bridge's own HTTP port (python3 -m bridge)
+
+# How many times slower than real time the virtual robot runs, when a profile does not say.
+# At 1 it runs in real time, which today's hosts cannot sustain: the emulated processors are
+# several times slower than the robot's, and its software then misses its deadlines.
+TIMESCALE = 4
+
+
+# The robot's four sound cards, in its order. The first two stand in for the microphone
+# converter and the speaker amplifier: loopback cards whose other end the host bridge uses.
+# vhw/init.c gives them the robot's card names.
+SOUND = 'snd-aloop.enable=1,1,1 snd-aloop.index=0,1,2 snd-dummy.index=3'
 
 
 class Emulator:
     def __init__(self, profile):
         self.profile = profile
+        self.timescale = int(os.environ.get('ROBOTEMU_TIMESCALE') or profile.get('timescale', TIMESCALE))
         self.dir = disk.vm_dir(profile)
         self.run = self.dir / 'run'
 
@@ -67,11 +87,12 @@ class Emulator:
             return None
 
     # -- lifecycle -------------------------------------------------------------------------
-    def argv(self, cpus=2, memory=2048):
-        forwards = ''.join(f',hostfwd=tcp:127.0.0.1:{host}-{GUEST_ADDRESS}:{guest}'
-                           for host, guest in FORWARDS.items())
+    def argv(self, cpus=4, memory=2048):
+        forwards = ''.join(f',hostfwd=tcp:127.0.0.1:{host_port(port)}-{GUEST_ADDRESS}:{port}'
+                           for port in GUEST_PORTS)
         append = ('console=ttyAMA0,115200 root=/dev/mmcblk0p1 rw rootwait '
-                  'vt.global_cursor_default=0 net.ifnames=0 vhw.shell=ttyAMA3')
+                  'vt.global_cursor_default=0 net.ifnames=0 vhw.shell=ttyAMA3 '
+                  f'vhw.agent=1 vhw.timescale={self.timescale} ' + SOUND)
 
         def port(name):
             return ['-chardev', f'socket,id={name},path={name}.sock,server=on,wait=off,'
@@ -79,27 +100,37 @@ class Emulator:
         return [str(QEMU), '-name', f"robot-emu-{self.profile['name']}",
                 '-M', 'vexpress-a15', '-cpu', 'cortex-a15', '-smp', str(cpus), '-m', str(memory),
                 '-kernel', str(BOOT / 'zImage'), '-dtb', str(BOOT / 'dts/vexpress-v2p-ca15-tc1.dtb'),
-                '-initrd', str(INITRAMFS), '-append', append,
-                '-drive', 'file=../disk.img,format=raw,if=sd',
+                '-initrd', 'initramfs.cpio', '-append', append,
+                # The disk is a virtio device, named mmcblk0 by our kernel (kernel/patches).
+                '-drive', 'file=../disk.img,format=raw,if=none,id=disk',
+                '-device', 'virtio-blk-device,drive=disk',
                 '-nic', f'user,model=lan9118,net=172.24.84.0/24,host=172.24.84.1{forwards}',
                 '-display', 'none', '-monitor', 'none',
                 *port('console'),                     # ttyAMA0: kernel and init messages
-                '-serial', 'null', '-serial', 'null',  # ttyAMA1, ttyAMA2: motor boards (P1)
+                *port('ttyTHS0'),                     # ttyAMA1: the neck motor board
+                *port('ttyTHS1'),                     # ttyAMA2: the pelvis and torso boards
                 *port('shell'),                       # ttyAMA3: root shell served by vhw init
+                # A paravirtual serial port for the guest agent in vhw/init.c (/dev/vport<n>p1).
+                '-device', 'virtio-serial-device',
+                '-chardev', 'socket,id=agent,path=agent.sock,server=on,wait=off',
+                '-device', 'virtserialport,chardev=agent,name=vhw.agent',
                 '-qmp', 'unix:qmp.sock,server=on,wait=off', '-rtc', 'base=utc', '-no-reboot']
 
     def start(self):
         if self.status():
             raise SystemExit('Already running')
-        for needed in (QEMU, BOOT / 'zImage', INITRAMFS, self.dir / 'disk.img'):
+        for needed in (QEMU, BOOT / 'zImage', self.dir / 'disk.img'):
             if not needed.exists():
                 raise SystemExit(f'Missing {needed}; see README (setup, kernel/build.sh, build-disk)')
         self.run.mkdir(parents=True, exist_ok=True)
-        for name in ('console.sock', 'shell.sock', 'qmp.sock'):
+        for name in ('console.sock', 'shell.sock', 'ttyTHS0.sock', 'ttyTHS1.sock', 'agent.sock',
+                     'qmp.sock'):
             (self.run / name).unlink(missing_ok=True)
         for name in ('console.log', 'shell.log'):
             if (self.run / name).exists():
                 (self.run / name).replace(self.run / (name + '.previous'))
+        # This emulator's initramfs: our init plus the configuration overrides for its disk.
+        initramfs.build(overrides.build(self.profile, self.timescale), self.run / 'initramfs.cpio')
         argv = self.argv()
         env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.run), 'LANG': 'C', 'LD_LIBRARY_PATH': str(QEMU_LIBS)}
         with (self.run / 'qemu.log').open('ab') as log:
@@ -111,23 +142,55 @@ class Emulator:
             if process.poll() is not None:
                 raise SystemExit(f'QEMU exited with {process.returncode}; see {self.run}/qemu.log')
             if self.status():
+                self.start_bridge()
                 return process.pid
             time.sleep(0.1)
         raise SystemExit('QEMU did not answer on its control socket')
+
+    # -- the host bridge: emulated motor boards and, later, the rest of the body ------------
+    def _bridge_pid(self):
+        """The pid of this emulator's bridge process, if one is running."""
+        try:
+            pid = int((self.run / 'bridge.pid').read_text())
+            command = (f := open(f'/proc/{pid}/cmdline', 'rb')).read().split(b'\0')
+            f.close()
+        except (OSError, ValueError):
+            return None
+        return pid if b'bridge' in command and str(self.run).encode() in command else None
+
+    def start_bridge(self):
+        self.stop_bridge()
+        disk.body_model(self.profile)
+        with (self.run / 'bridge.log').open('ab') as log:
+            process = subprocess.Popen([sys.executable, '-m', 'bridge', str(self.run),
+                                        '--port', str(BRIDGE_PORT),
+                                        '--timescale', str(self.timescale)], cwd=REPO,
+                                       stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                       start_new_session=True)
+        (self.run / 'bridge.pid').write_text(f'{process.pid}\n')
+        return process.pid
+
+    def stop_bridge(self):
+        pid = self._bridge_pid()
+        if pid:
+            os.kill(pid, signal.SIGTERM)
+        (self.run / 'bridge.pid').unlink(missing_ok=True)
 
     def stop(self, timeout=300):
         """Ask the robot's init to shut down; cut the power if it does not finish in time.
 
         The robot's own stop scripts wait for the system manager, which can take minutes."""
         if not self.status():
+            self.stop_bridge()
             return 'not running'
         try:
             self.execute('/sbin/poweroff', timeout=5)
-        except (OSError, TimeoutError, RuntimeError):
+        except (OSError, TimeoutError, RuntimeError, ValueError):
             pass
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if not self.status():
+                self.stop_bridge()
                 return 'shut down'
             time.sleep(0.5)
         return self.kill()
@@ -137,45 +200,23 @@ class Emulator:
             self.qmp('quit')
         except (OSError, ValueError, RuntimeError):
             pass
+        self.stop_bridge()
         return 'powered off'
 
     # -- shell -----------------------------------------------------------------------------
     def execute(self, command, timeout=120):
-        """Run one shell command in the guest as root. Returns (exit code, output)."""
-        if '\n' in command or len(command) > 3000:
-            raise ValueError('One line of at most 3000 characters')
-        with (self.run / 'shell.lock').open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            with self._connect('shell.sock', timeout=0.2) as s:
-                s.sendall(b'\nstty -echo 2>/dev/null\n')
-                quiet = time.monotonic() + 0.5
-                while time.monotonic() < quiet:
-                    try:
-                        s.recv(65536)
-                    except socket.timeout:
-                        pass
-                marker = 'VM_' + uuid.uuid4().hex
-                s.sendall(f"printf '{marker}_BEGIN\\n'; /bin/sh -c {shlex.quote(command)}; "
-                          f"printf '\\n{marker}_END:%s\\n' \"$?\"\n".encode())
-                output = b''
-                end = re.compile(rb'\r?\n' + marker.encode() + rb'_END:(\d+)\r?\n')
-                deadline = time.monotonic() + timeout
-                while time.monotonic() < deadline:
-                    try:
-                        data = s.recv(65536)
-                    except socket.timeout:
-                        continue
-                    if not data:
-                        break
-                    output += data
-                    match = end.search(output)
-                    if match:
-                        begin = re.search(marker.encode() + rb'_BEGIN\r?\n', output)
-                        if not begin:
-                            raise RuntimeError('Lost the start of the command output')
-                        text = output[begin.end():match.start()].decode(errors='replace')
-                        return int(match[1]), text.replace('\r\n', '\n')
-                raise TimeoutError('The guest did not finish the command in time')
+        """Run one shell command in the guest as root; returns (exit status, output).
+
+        The command goes through the host bridge to the guest agent (vhw/init.c)."""
+        request = urllib.request.Request(f'http://127.0.0.1:{BRIDGE_PORT}/exec?timeout={timeout}',
+                                         data=command.encode(), method='POST')
+        try:
+            with urllib.request.urlopen(request, timeout=timeout + 10) as reply:
+                result = json.load(reply)
+        except urllib.error.HTTPError as error:
+            message = json.load(error).get('error', str(error))
+            raise (TimeoutError if error.code == 504 else RuntimeError)(message) from None
+        return result['status'], result['output']
 
     def attach(self, name):
         """Interactive terminal on the 'console' or 'shell' port. Ctrl-] leaves."""

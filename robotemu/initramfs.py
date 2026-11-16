@@ -17,17 +17,25 @@ def _entry(index, name, mode, data=b'', rdev=(0, 0)):
     return record + data + b'\0' * (-len(data) % 4)
 
 
-def build():
+def build(overrides=None, out=None):
+    """Compile vhw/init.c and pack it. With overrides ({path in the robot: content}), also
+    pack those files; init mounts each over its path. Returns the archive's path."""
     OUT.mkdir(parents=True, exist_ok=True)
     binary = OUT / 'init'
     subprocess.run([str(GCC), '-static', '-Os', '-Wall', '-Wextra', '-Werror', '-o', str(binary),
                     str(REPO / 'vhw/init.c')], check=True)
     members = [('dev', 0o040755, b'', (0, 0)), ('proc', 0o040755, b'', (0, 0)),
                ('newroot', 0o040755, b'', (0, 0)), ('dev/console', 0o020600, b'', (5, 1)),
-               ('init', 0o100755, binary.read_bytes(), (0, 0))]
+               ('init', 0o100755, binary.read_bytes(), (0, 0)),
+               ('overrides', 0o040755, b'', (0, 0))]
+    listing = ''
+    for number, (target, content) in enumerate(sorted((overrides or {}).items())):
+        members.append((f'overrides/{number}', 0o100644, content, (0, 0)))
+        listing += f'{number} {target}\n'
+    members.append(('overrides/list', 0o100644, listing.encode(), (0, 0)))
     archive = b''.join(_entry(i + 1, name, mode, data, rdev)
                        for i, (name, mode, data, rdev) in enumerate(members))
     archive += _entry(0, 'TRAILER!!!', 0)
-    path = OUT / 'initramfs.cpio'
+    path = out or OUT / 'initramfs.cpio'
     path.write_bytes(archive + b'\0' * (-len(archive) % 512))
     return path

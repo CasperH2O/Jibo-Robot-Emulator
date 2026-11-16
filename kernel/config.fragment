@@ -11,7 +11,12 @@ set-str CMDLINE
 # kernel; loading one into this kernel could crash it. Everything we need is built in.
 disable MODULES
 
-# Machine and scheduling, as on the robot.
+# Machine and scheduling, as on the robot. The tick rate of 1000 comes from
+# kernel/patches/hz-1000.patch.
+enable HAVE_ARM_ARCH_TIMER
+enable NO_HZ_IDLE
+disable HZ_PERIODIC
+enable HIGH_RES_TIMERS
 enable EXPERT
 enable HIGHMEM
 set-val NR_CPUS 4
@@ -83,17 +88,42 @@ enable NET_9P
 enable NET_9P_VIRTIO
 enable 9P_FS
 
-# Stand-ins for robot hardware (used from P1 on).
+# Stand-ins for robot hardware.
 enable INPUT_EVDEV
 enable INPUT_MISC
 enable INPUT_UINPUT
 enable UHID
+# Sound: the robot has four cards, two of them the same loopback and dummy drivers. The
+# launcher names and orders them on the kernel command line.
 enable SOUND
 enable SND
 enable SND_DRIVERS
 enable SND_ALOOP
 enable SND_DUMMY
 disable SND_ARMAACI
+# The robot's init feeds /dev/watchdog.
+enable WATCHDOG
+enable SOFT_WATCHDOG
+# kernel/stubs/vhw-board.c: temperatures, fan, backlight, GPIO lines and the inertial sensor.
+enable VHW_BOARD
+enable THERMAL
+enable HWMON
+disable THERMAL_HWMON
+disable SENSORS_VEXPRESS
+enable BACKLIGHT_LCD_SUPPORT
+enable BACKLIGHT_CLASS_DEVICE
+disable LCD_CLASS_DEVICE
+disable BACKLIGHT_GENERIC
+enable GPIO_SYSFS
+enable SPI
+enable SPI_MASTER
+enable SPI_SPIDEV
+
+# The machine's emulated keyboard and mouse would take the input device numbers that the
+# robot's power button (event0) and touch screen (event1) have.
+disable SERIO_AMBAKMI
+disable KEYBOARD_ATKBD
+disable MOUSE_PS2
 
 # Not present in the virtual machine.
 disable FB

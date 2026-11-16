@@ -2,15 +2,68 @@
 
 Where each fact about the robot that this repository's code relies on can be checked. One line
 per fact. "Image" means a robot OS image a developer can obtain (see
-[BRING-YOUR-OWN.md](BRING-YOUR-OWN.md)); "robot" means observation on a real robot.
+[BRING-YOUR-OWN.md](BRING-YOUR-OWN.md)); "robot" means observation on a real robot, for which
+`tools/robot-collect.sh` gathers the output; "experiment" means something measured in the emulator
+by feeding the robot's unmodified software an input and reading its own output.
+
+## Disk and boot
 
 | Fact | Used by | Source |
 |---|---|---|
-| Partition names and order (rootfsA, rootfsB, recovery, services, var, skills) and their mount points | `scripts/build-disk` | Image: `/etc/fstab`; the partition names shown by the community flashing tools |
-| Kernel version 3.10.104 | `kernel/` | Image: version string inside `/boot/jibo.fit`, and `/lib/modules/3.10.104` |
+| Partition names and order (rootfsA, rootfsB, recovery, services, var, skills) and their mount points | `robotemu/disk.py` | Image: `/etc/fstab`; the partition names shown by the community flashing tools |
+| Partition sizes: 1,024,000 KiB root slots, 51,200 recovery, 2,048,000 services, 512,000 var, 10,729,438 skills; disk 15,388,672 KiB | `robotemu/disk.py` | Robot: `/proc/partitions` |
+| Both root slots hold a filesystem after flashing | `robotemu/disk.py` | Image: `/etc/first_boot_resize` in the var partition image resizes the filesystem on both |
+| Kernel version 3.10.104; tick rate 1000 with high-resolution timers | `kernel/` | Image: version string inside `/boot/jibo.fit`, `/lib/modules/3.10.104`, and the configuration embedded in that kernel |
 | `/var/jibo/mode.json` gates the registry, X and the system manager | profiles | Image: `/etc/init.d/S69start-X11`, `S75jibo-service-registry`, `S78jibo-system-manager`, `/usr/bin/jibo-getmode` |
+| `/var/jibo/identity.json` holds `serial_number`, `name`, `cpuid`, `wifi_mac` | `robotemu/disk.py` | Robot: field names of the file |
 | The robot's console is `ttyS0` | `vhw/init.c` | Image: `/etc/inittab` |
 | `eth0` has the static address 172.24.84.101/24 | `robotemu/emulator.py` | Image: `/etc/network/interfaces` in the var partition image |
-| Both root slots hold a filesystem after flashing | `robotemu/disk.py` | Image: `/etc/first_boot_resize` in the var partition image resizes the filesystem on both |
-| var is 500 MiB and skills is 10,991,139,328 bytes | `robotemu/disk.py` | README of the community DFU flashing toolkit |
-| rootfsA and rootfsB are 1000 MiB, recovery 50 MiB, services 2000 MiB | `robotemu/disk.py` | **To confirm on a robot** (`cat /proc/partitions`). The images fit either way, and the robot's first boot grows each filesystem to its partition |
+| The watchdog is fed every 50 s | `kernel/config.fragment` (software watchdog) | Image: `/etc/inittab` |
+
+## Main-board devices (`kernel/stubs/vhw-board.c`)
+
+| Fact | Source |
+|---|---|
+| Thermal zones 0–5 and their types; hwmon0–6, their names, files and typical values; `backlight.9` with brightness 0–10; fan PWM file | Robot: `/sys/class/thermal`, `/sys/class/hwmon`, `/sys/class/backlight`. Image: the paths in `/usr/local/etc/jibo-body-service.json` |
+| The body service switches the mode of `thermal_zone1` | Experiment: the service exits when that file cannot be written |
+| GPIO lines 81, 82, 140, 144, 191 are driven by start-up scripts; line 84 is an input that reads high | Image: `/etc/init.d/S09wifi-enable`, `S39audio-enable`, `S63body-board-power`. Robot: `/sys/kernel/debug/gpio` |
+| The inertial sensor is an ICM-20608-G on `/dev/spidev1.0` | Image: class and function names in `libJiboBodyService.so`, and its configuration file. Registers: the sensor's public register map |
+| Which registers the robot reads and writes (0x3B–0x48 in one read, 0x6A–0x6C, 0x1B, 0x1C, 0x75) | Image: `libJiboBodyService.so` |
+| Sound cards `ADC` (8 channels, 16 kHz), `TLV320DAC3100` (2 channels, 48 kHz), `Loopback`, `Dummy`, in this order | Robot: `/proc/asound`. Image: `/etc/asound.conf`, `/usr/local/etc/jibo-audio-service.json`, `/etc/init.d/S60alsaloopback` |
+| Input devices: `event0` is the power key, `event1` the touch screen | Robot: `/proc/bus/input/devices` |
+
+## Motor boards (`bridge/packets.py`, `bridge/boards.py`)
+
+| Fact | Source |
+|---|---|
+| Frame layout, escape bytes, CRC-16 table, address byte | Image: `libJiboBodyService.so` (functions `PacketBuffer::checkCRC`, `BoardIO::write`). Experiment: the frames the body service sends decode with a correct checksum |
+| Packet ids and payload layouts | Image: debug information in `libJiboBodyService.so` (`SPId`, `InfoStruct`, `MotorStateStruct`, …) |
+| Board addresses: neck 1 on `ttyTHS0`; torso 2 and pelvis 3 on `ttyTHS1` | Image: `/usr/local/bin/jibo-bbfw-update`, `jibo-body-service.json`. Experiment: destinations of the frames sent on each port |
+| Start-up exchange: info, motor configuration, limits, stream command with report periods in ms; fault query every few seconds; battery query to the pelvis board | Experiment |
+| Status flags: indexed 0x01, enabled 0x02, braked 0x04, moving 0x08, stalled 0x10, time-out 0x20, fault 0x40 | Image: `/usr/local/bin/jibo-index-body` |
+| Reported command mode: 0 idle, 1 PWM, 2 torque, 3 velocity, 4 trajectory, 5 position-velocity | Experiment: the mode the body service reports for each value |
+| Positions are encoder ticks; the service turns them into radians with the ticks per rotation from the limits packet, the per-axis offset and direction from its configuration, wrapped to one turn | Experiment. Image: `jibo-body-service.json` |
+| Ticks per rotation: torso 33400, pelvis 30060, neck 11133 | Image: constants in the board firmware files `JB1004`, `JB1005` (`/usr/local/share/bodyboard_fw`). The neck's value: **to confirm on a robot** (ratio of `inc_pos` to `pos` in `/axis_state`) |
+| Current is reported in sense counts of 1/1320 A; the limit of 3102 counts shows as 2.35 A | Experiment. The limit's value: **to confirm on a robot** (`cur_limit` in `/axis_state`) |
+| Control flag 0x01 drives the motor and 0x80 asks for indexing; position commands are ignored before indexing; a command expires after its time-out, setting the time-out flag until the next command | Experiment for what the body service sends. How a board reacts: **to confirm on a robot** by the robot's own indexing behaviour |
+| Motor constants in the configuration packet (back-EMF constant, winding resistance) | Image: constants in the board firmware files. The other configuration values a real board reports: **to confirm on a robot** (`/axis_tuning`); the emulator reports zeros |
+| Battery: remaining capacity is estimated from the system voltage, 13.0 V empty to 16.4 V full | Image: table in `libJiboBodyService.so` (`SOCEstimate`). Experiment: the robot powers itself off at 12 V |
+| Charger registers as a BQ24725A reports them: option word (bit 4: adapter present), charge current and voltage, input current, manufacturer id 0x0040, device id 0x000B | The charger's public data sheet. Experiment: the body service reports `EXTERNAL` and battery id 16395. Which chip a robot has: **to confirm on a robot** (`/power`) |
+| Temperatures in degrees Celsius; voltages in millivolts; which board's values feed which body-service output | Experiment |
+| Touch pads: a pad's count drops when touched | **To confirm on a robot** (`/touch`) |
+
+## Body geometry (`bridge/imu.py`)
+
+| Fact | Source |
+|---|---|
+| The sensor's orientation as a function of the three joint angles: a chain of rotations about tilted axes | Experiment: fitted to the body service's own `/imu` output at eight poses, to within 0.0002. The tilt angles and axis offsets themselves are read at run time from the image's `jibo-kinematic-model.json` and `jibo-body-service.json`; they are not in this repository |
+
+## Services
+
+| Fact | Used by | Source |
+|---|---|---|
+| Remote-call messages (`type`, `messageId`, `instanceId`, `methodName`, `args`) and the expression service's methods `indexRobot`, `createAndPlayAnimation`, `setLEDColor` on port 10015 | `robotemu/services.py` | Image: `jibo-ssm/lib/expression-process.js`, `jibo-service-framework` |
+| Animation format: `DOFAnimation` with channels per joint (`topSection_r`, `middleSection_r`, `bottomSection_r`) | `robotemu/services.py` | Image: the `.anim` files shipped with the skills |
+| The face identifier `deepid` needs the graphics processor; `resnetfaceid` does not | `robotemu/overrides.py` | Experiment: the identity service stops with a CUDA error, and starts with the other identifier |
+| Perception starts without cameras when `CaptureSubsystem.player` is true | `robotemu/overrides.py` | Experiment. Image: the key is in `jibo-lps-service.json` |
+| The system manager waits `startup_timeout` for each service before starting the next | `robotemu/overrides.py` | Experiment. Image: `jibo-system-manager.json` |

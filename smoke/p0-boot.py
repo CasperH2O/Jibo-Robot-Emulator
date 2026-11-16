@@ -28,7 +28,7 @@ def check(name, ok, detail=''):
 
 def registry():
     try:
-        with urllib.request.urlopen('http://127.0.0.1:8181/registry', timeout=3) as reply:
+        with urllib.request.urlopen(f'http://127.0.0.1:{emulator.host_port(8181)}/registry', timeout=3) as reply:
             return [record['name'] for record in json.load(reply)['records']]
     except (OSError, ValueError, KeyError):
         return None

@@ -1,0 +1,7 @@
+config VHW_BOARD
+	bool "Stand-ins for a Jibo robot's main-board devices"
+	depends on THERMAL && HWMON && BACKLIGHT_CLASS_DEVICE && GPIOLIB && SPI_MASTER
+	help
+	  Temperature sensors, fan, backlight, GPIO lines and an inertial sensor with the
+	  names and paths found on a real robot, backed by plain values. For the robot-emulator
+	  virtual machine only.

@@ -1,0 +1,17 @@
+The robot's storage is an eMMC chip, /dev/mmcblk0, and its scripts and fstab use that name.
+QEMU's emulated SD card on this machine reads at well under 1 MB/s, so the virtual robot's disk
+is attached as a virtio block device instead, and appears under the robot's name.
+
+--- a/drivers/block/virtio_blk.c
++++ b/drivers/block/virtio_blk.c
+@@ -756,6 +756,10 @@
+ 	q->queuedata = vblk;
+ 
+ 	virtblk_name_format("vd", index, vblk->disk->disk_name, DISK_NAME_LEN);
++#ifdef CONFIG_VHW_BOARD
++	/* robot-emulator: partitions of a name ending in a digit become mmcblk0p1, ... */
++	snprintf(vblk->disk->disk_name, DISK_NAME_LEN, "mmcblk%d", index);
++#endif
+ 
+ 	vblk->disk->major = major;
+ 	vblk->disk->first_minor = index_to_minor(index);

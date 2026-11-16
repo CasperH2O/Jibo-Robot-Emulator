@@ -19,5 +19,5 @@ profile obtains a robot image, or you supply one.
 
 - Linux on x86-64 (WSL2 works). Debian or Ubuntu for now: `scripts/setup` unpacks `.deb`
   files with `dpkg-deb`.
-- Python 3.11 or newer, `e2fsprogs` (`debugfs`, `e2fsck`), `sgdisk`.
+- Python 3.11 or newer, `curl`, `patch`, `e2fsprogs` (`debugfs`, `e2fsck`), `sgdisk`.
 - No root, no KVM, no Docker needed. About 12 GB of free disk for one profile.

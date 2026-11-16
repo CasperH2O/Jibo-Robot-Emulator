@@ -74,6 +74,32 @@ section "service registry"
 (curl -s -m 5 http://127.0.0.1:8181/registry || wget -q -T 5 -O - http://127.0.0.1:8181/registry) 2>&1
 echo
 
+section "body service (motor boards, power, sensors as the robot reports them)"
+for path in axis_info axis_tuning settings faults charge; do
+    echo "--- /$path"
+    (curl -s -m 5 "http://127.0.0.1:8282/$path" || wget -q -T 5 -O - "http://127.0.0.1:8282/$path") 2>&1
+    echo
+done
+# The live values are WebSocket streams; read one message of each with the robot's own Node.
+for modules in /usr/local/bin/jibo-ssm/node_modules /usr/local/lib/node_modules /usr/lib/node_modules; do
+    [ -d "$modules/ws" ] && NODE_PATH="$modules" && export NODE_PATH
+done
+node -e '
+var WS = require("ws"), paths = ["axis_state", "power", "misc", "imu", "touch", "led_state"], left = paths.length;
+function done() { if (!--left) process.exit(0); }
+paths.forEach(function (path) {
+    var socket = new WS("ws://127.0.0.1:8282/" + path), seen = 0;
+    socket.on("message", function (message) {
+        if (++seen !== 2) return;
+        console.log("--- /" + path); console.log(String(message)); socket.close(); done();
+    });
+    socket.on("error", function (error) { console.log("--- /" + path + " " + error.message); done(); });
+});
+setTimeout(function () { process.exit(0); }, 8000);' 2>&1
+
+section "disk: partition start sectors"
+for part in /sys/block/mmcblk0/mmcblk0p*; do echo "${part##*/} start=$(cat "$part/start" 2>&1) sectors=$(cat "$part/size" 2>&1)"; done
+
 section "display"
 grep -E "driver|Driver|Virtual screen|Mode|Rotat|\(EE\)" /var/log/Xorg.0.log 2>&1 | head -40
 DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority xdpyinfo 2>&1 | grep -E "dimensions|resolution|depth of root"

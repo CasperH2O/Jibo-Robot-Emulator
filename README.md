@@ -6,7 +6,8 @@ The robot's actual OS image boots under QEMU with its own init, system manager, 
 skill runtime. Only the hardware is replaced: motor boards, microphones, speaker, cameras,
 screen and touch become stubs that connect to a browser page.
 
-**Status: early. P0 (the real init boots) is in progress.**
+**Status: early.** The robot's own init boots, all its native services start, and its real
+motion stack drives emulated motor boards (phases P0 and P1). No screen, sound or camera yet.
 
 This repository contains **no robot software**. You download a community OS image or bring a
 backup of your own robot; see [docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md). It also ships
@@ -21,18 +22,26 @@ scripts/setup                 # fetch pinned QEMU, kernel source and compilers i
 kernel/build.sh               # build the guest kernel (a few minutes)
 scripts/fetch-image phoenix   # download the Phoenix OS image (800 MB), verify, unpack
 scripts/build-disk phoenix    # a factory-fresh virtual robot disk
-scripts/emu phoenix start      # boot; the first boot takes about four minutes
+scripts/emu phoenix start      # boot, and start the host bridge (emulated motor boards)
 scripts/emu phoenix console    # watch the robot's own init (Ctrl-] leaves)
-scripts/emu phoenix shell      # root shell in the guest
+scripts/emu phoenix exec 'ps'  # run a command in the robot as root
+scripts/emu phoenix shell      # interactive root shell (Ctrl-] leaves)
 scripts/emu phoenix stop
 ```
 
-`smoke/p0-boot.py phoenix` runs the P0 gate check.
+`smoke/p0-boot.py phoenix` and `smoke/p1-services.py phoenix` run the gate checks.
 
-What works today: the robot's init runs all its start-up scripts, the service registry and the
-system manager start, and the system manager launches the robot's services. Services that need
-hardware (motor boards, sound cards, screen) still stop there; replacing that hardware is P1
-to P4.
+Things to know:
+
+- **The robot runs in slow motion, four times slower than real time by default.** Emulated
+  processors are several times slower than the robot's, and its software has to keep up with
+  its own clock. All services are up about seven minutes after `start`; the very first boot of
+  a new disk takes longer, because the robot checks and grows its filesystems.
+  [docs/DEVIATIONS.md](docs/DEVIATIONS.md) explains, and lists every other difference from a
+  real robot.
+- **The robot's ports are on `127.0.0.1` at 20000 + the port number**: the service registry at
+  `http://127.0.0.1:28181/registry`, the body service at 28282, and so on.
+- **The emulated hardware's state** is at `http://127.0.0.1:8290/state`.
 
 ## Documents
 

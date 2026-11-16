@@ -1,0 +1,14 @@
+The robot's kernel ticks 1000 times a second. Upstream 3.10 fixes the rate at 100 on this
+machine, which is too coarse for the 10 ms audio periods the robot's software uses on the
+loopback sound cards.
+
+--- a/arch/arm/Kconfig
++++ b/arch/arm/Kconfig
+@@ -1603,6 +1603,7 @@
+ 		ARCH_S5PV210 || ARCH_EXYNOS4
+ 	default AT91_TIMER_HZ if ARCH_AT91
+ 	default SHMOBILE_TIMER_HZ if ARCH_SHMOBILE
++	default 1000 if VHW_BOARD
+ 	default 100
+ 
+ config SCHED_HRTICK

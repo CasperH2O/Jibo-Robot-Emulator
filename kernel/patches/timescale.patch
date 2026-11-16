@@ -1,0 +1,101 @@
+Emulated processors are several times slower than the robot's, and the robot's software has
+work that must keep up with real time (audio above all). "vhw.timescale=N" on the kernel
+command line makes the guest's time pass N times slower than the host's: every counter and
+timer is declared N times faster than it is. The robot then runs in slow motion, but with the
+processor time per second that its software expects.
+
+--- a/arch/arm/common/timer-sp.c
++++ b/arch/arm/common/timer-sp.c
+@@ -197,7 +197,8 @@
+ 		return;
+ 
+ 	clkevt_base = base;
+-	clkevt_reload = DIV_ROUND_CLOSEST(rate, HZ);
++	/* robot-emulator: the periodic tick is scaled too; see kernel/time/clocksource.c */
++	clkevt_reload = DIV_ROUND_CLOSEST(rate, HZ) * vhw_timescale;
+ 	evt->name = name;
+ 	evt->irq = irq;
+ 	evt->cpumask = cpu_possible_mask;
+--- a/arch/arm/kernel/arch_timer.c
++++ b/arch/arm/kernel/arch_timer.c
+@@ -10,6 +10,7 @@
+  */
+ #include <linux/init.h>
+ #include <linux/types.h>
++#include <linux/clocksource.h>
+ #include <linux/errno.h>
+ 
+ #include <asm/delay.h>
+@@ -49,7 +50,8 @@
+ 	arch_timer_delay_timer_register();
+ 
+ 	/* Cache the sched_clock multiplier to save a divide in the hot path. */
+-	sched_clock_mult = NSEC_PER_SEC / arch_timer_rate;
++	/* robot-emulator: scaled like every other clock; see kernel/time/clocksource.c */
++	sched_clock_mult = NSEC_PER_SEC / (arch_timer_rate * vhw_timescale);
+ 	sched_clock_func = arch_timer_sched_clock;
+ 	pr_info("sched_clock: ARM arch timer >56 bits at %ukHz, resolution %uns\n",
+ 		arch_timer_rate / 1000, sched_clock_mult);
+--- a/arch/arm/kernel/sched_clock.c
++++ b/arch/arm/kernel/sched_clock.c
+@@ -117,6 +117,9 @@
+ 	u64 res, wrap;
+ 	char r_unit;
+ 
++	/* robot-emulator: see kernel/time/clocksource.c; jiffies already count scaled time. */
++	if (read != jiffy_sched_clock_read)
++		rate *= vhw_timescale;
+ 	if (cd.rate > rate)
+ 		return;
+ 
+--- a/include/linux/clocksource.h
++++ b/include/linux/clocksource.h
+@@ -278,6 +278,7 @@
+ }
+ 
+ 
++extern unsigned int vhw_timescale;
+ extern int clocksource_register(struct clocksource*);
+ extern void clocksource_unregister(struct clocksource*);
+ extern void clocksource_touch_watchdog(void);
+--- a/kernel/time/clockevents.c
++++ b/kernel/time/clockevents.c
+@@ -309,6 +309,7 @@
+ {
+ 	u64 sec;
+ 
++	freq *= vhw_timescale;	/* robot-emulator: see kernel/time/clocksource.c */
+ 	if (!(dev->features & CLOCK_EVT_FEAT_ONESHOT))
+ 		return;
+ 
+--- a/kernel/time/clocksource.c
++++ b/kernel/time/clocksource.c
+@@ -656,9 +656,28 @@
+  * This *SHOULD NOT* be called directly! Please use the
+  * clocksource_updatefreq_hz() or clocksource_updatefreq_khz helper functions.
+  */
++/*
++ * robot-emulator: "vhw.timescale=N" makes time pass N times slower for the guest than for the
++ * host, by declaring every counter and timer N times faster than it is. Software that
++ * must keep up with real time then gets N times the processor time per second.
++ */
++unsigned int vhw_timescale = 1;
++
++static int __init vhw_timescale_setup(char *value)
++{
++	unsigned int scale;
++
++	if (kstrtouint(value, 0, &scale) == 0 && scale >= 1 && scale <= 64)
++		vhw_timescale = scale;
++	return 0;
++}
++early_param("vhw.timescale", vhw_timescale_setup);
++
+ void __clocksource_updatefreq_scale(struct clocksource *cs, u32 scale, u32 freq)
+ {
+ 	u64 sec;
++
++	freq *= vhw_timescale;
+ 	/*
+ 	 * Calc the maximum number of seconds which we can run before
+ 	 * wrapping around. For clocksources which have a mask > 32bit

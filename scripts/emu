@@ -3,11 +3,12 @@
 
     scripts/emu <profile> start           boot it
     scripts/emu <profile> status          running or not
-    scripts/emu <profile> stop            shut down cleanly (power off after a minute)
+    scripts/emu <profile> stop            shut down cleanly (cuts the power after five minutes)
     scripts/emu <profile> kill            cut the power
     scripts/emu <profile> exec '<cmd>'    run one shell command in the guest as root
     scripts/emu <profile> shell           interactive root shell   (Ctrl-] leaves)
     scripts/emu <profile> console         kernel and init messages (Ctrl-] leaves)
+    scripts/emu <profile> bridge          restart the host bridge (emulated motor boards)
 """
 import argparse
 import sys
@@ -18,7 +19,7 @@ from robotemu import image, emulator  # noqa: E402
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('profile')
-parser.add_argument('action', choices=('start', 'status', 'stop', 'kill', 'exec', 'shell', 'console'))
+parser.add_argument('action', choices=('start', 'status', 'stop', 'kill', 'exec', 'shell', 'console', 'bridge'))
 parser.add_argument('command', nargs='?')
 parser.add_argument('--timeout', type=int, default=120)
 args = parser.parse_args()
@@ -31,6 +32,8 @@ elif args.action == 'stop':
     print(machine.stop())
 elif args.action == 'kill':
     print(machine.kill())
+elif args.action == 'bridge':
+    print('bridge restarted, pid', machine.start_bridge())
 elif args.action == 'exec':
     code, output = machine.execute(args.command or 'true', args.timeout)
     print(output, end='')

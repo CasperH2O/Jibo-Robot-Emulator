@@ -14,15 +14,16 @@ from . import image
 from .paths import ROBOTS
 
 MIB = 1 << 20
-DISK_BYTES = 16 << 30  # QEMU's SD card device wants a power of two
-# name, size in bytes, image role written into it
+KIB = 1 << 10
+DISK_BYTES = 16 << 30  # QEMU's SD card device wants a power of two; the robot's is 14.7 GiB
+# name, size in bytes, image role written into it. Sizes as on a robot (docs/PROVENANCE.md).
 PARTITIONS = (
-    ('rootfsA', 1000 * MIB, 'rootfs'),
-    ('rootfsB', 1000 * MIB, 'rootfs'),  # flashing writes the same root image to both slots
-    ('recovery', 50 * MIB, None),
-    ('services', 2000 * MIB, 'services'),
-    ('var', 500 * MIB, 'var'),
-    ('skills', 10991139328, 'skills'),
+    ('rootfsA', 1024000 * KIB, 'rootfs'),
+    ('rootfsB', 1024000 * KIB, 'rootfs'),  # flashing writes the same root image to both slots
+    ('recovery', 51200 * KIB, None),
+    ('services', 2048000 * KIB, 'services'),
+    ('var', 512000 * KIB, 'var'),
+    ('skills', 10729438 * KIB, 'skills'),
 )
 TOOLS = '/usr/sbin:/sbin:/usr/bin:/bin'
 
@@ -43,26 +44,63 @@ def _copy_sparse(source, disk, offset, limit):
                 disk.write(block)
 
 
+def identity(profile):
+    """The robot identity a profile gives its virtual robot.
+
+    A robot gets this file in the factory. The values here are made up and recognisably
+    virtual, unless the profile supplies its own under "identity"."""
+    return {'serial_number': 'VM0000000001', 'name': f"robot-emu-{profile['name']}",
+            'cpuid': '0000000000000001', 'wifi_mac': '02:00:00:00:00:01',
+            **profile.get('identity', {})}
+
+
 def _seed_var(original, profile, work):
     """A copy of var.ext4 with the profile's robot state written into it."""
     seeded = work / 'var.ext4'
     shutil.copyfile(original, seeded)
-    mode = work / 'mode.json'
-    mode.write_text(json.dumps({'mode': profile['mode']}) + '\n')
-    commands = work / 'commands'
-    commands.write_text(f'write {mode} /jibo/mode.json\n'
-                        'set_inode_field /jibo/mode.json uid 0\n'
-                        'set_inode_field /jibo/mode.json gid 0\n'
-                        'set_inode_field /jibo/mode.json mode 0100644\n')
-    result = _run('debugfs', '-w', '-f', str(commands), str(seeded), capture_output=True, text=True)
-    check = _run('debugfs', '-R', 'cat /jibo/mode.json', str(seeded), capture_output=True, text=True)
-    if json.loads(check.stdout or 'null') != {'mode': profile['mode']}:
-        raise SystemExit('Seeding var failed: ' + result.stderr[-500:])
+    files = {'mode.json': {'mode': profile['mode']}, 'identity.json': identity(profile)}
+    commands = []
+    for name, content in files.items():
+        (work / name).write_text(json.dumps(content) + '\n')
+        commands += [f'rm /jibo/{name}', f'write {work / name} /jibo/{name}',
+                     f'set_inode_field /jibo/{name} uid 0', f'set_inode_field /jibo/{name} gid 0',
+                     f'set_inode_field /jibo/{name} mode 0100644']
+    (work / 'commands').write_text('\n'.join(commands) + '\n')
+    result = _run('debugfs', '-w', '-f', str(work / 'commands'), str(seeded),
+                  capture_output=True, text=True)
+    for name, content in files.items():
+        check = _run('debugfs', '-R', f'cat /jibo/{name}', str(seeded), capture_output=True, text=True)
+        if json.loads(check.stdout or 'null') != content:
+            raise SystemExit(f'Seeding {name} into var failed: ' + result.stderr[-500:])
     return seeded
 
 
 def vm_dir(profile):
     return ROBOTS / profile['name']
+
+
+def body_model(profile):
+    """Geometry of the robot's body, read from the configuration in its own image.
+
+    The host bridge needs it to say what the inertial sensor measures as the body moves.
+    Written to the emulator's directory as body.json; the values stay out of this repository."""
+    path = vm_dir(profile) / 'body.json'
+    if path.exists():
+        return path
+    services = image.image_dir(profile) / 'services.ext4'
+
+    def read(name):
+        result = _run('debugfs', '-R', f'cat /etc/{name}', str(services), capture_output=True, text=True)
+        return json.loads(result.stdout)
+
+    links = {link['name']: link['parameters'] for link in read('jibo-kinematic-model.json')['transforms']}
+    board = read('jibo-body-service.json')['bodyBoard']
+    model = {'tilts': {name: links[name]['a'] for name in ('pelvis', 'torso', 'head', 'center_face')},
+             'axes': {axis: {'offset': board[f'{axis}Offset'], 'flipped': board[f'{axis}Flipped']}
+                      for axis in ('pelvis', 'torso', 'neck')}}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(model, indent=2) + '\n')
+    return path
 
 
 def build(profile, force=False):
@@ -94,6 +132,7 @@ def build(profile, force=False):
             if part['image']:
                 _copy_sparse(sources[part['image']], disk, part['start'], part['size'])
     partial.replace(disk_path)
+    (target / 'body.json').unlink(missing_ok=True)  # derived from the image; made again at start
     (target / 'disk.json').write_text(json.dumps({
         'profile': profile['name'], 'image': profile['image']['id'], 'mode': profile['mode'],
         'partitions': layout}, indent=2) + '\n')
