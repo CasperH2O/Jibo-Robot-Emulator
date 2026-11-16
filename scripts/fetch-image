@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Obtain the robot image a profile names: scripts/fetch-image <profile> [--yes]"""
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from robotemu import image  # noqa: E402
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('profile')
+parser.add_argument('--yes', action='store_true', help='download without asking')
+args = parser.parse_args()
+profile = image.load_profile(args.profile)
+print(f"Image {profile['image']['id']}")
+print('Ready in', image.obtain(profile, args.yes))

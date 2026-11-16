@@ -1,0 +1,100 @@
+# Changes applied on top of the kernel's own vexpress_defconfig, one "enable|disable|set NAME
+# [value]" per line. Kept close to the robot kernel's generic (non-board) options, which can be
+# read from the configuration embedded in a robot image's kernel.
+
+# Identity: report exactly the robot's release string.
+set-str LOCALVERSION
+disable LOCALVERSION_AUTO
+set-str CMDLINE
+
+# No loadable modules. /lib/modules on the robot holds modules built for the robot's own
+# kernel; loading one into this kernel could crash it. Everything we need is built in.
+disable MODULES
+
+# Machine and scheduling, as on the robot.
+enable EXPERT
+enable HIGHMEM
+set-val NR_CPUS 4
+enable PREEMPT
+disable PREEMPT_NONE
+disable PREEMPT_VOLUNTARY
+enable SECCOMP
+enable CGROUPS
+enable CGROUP_FREEZER
+enable CGROUP_DEVICE
+enable CGROUP_CPUACCT
+enable CGROUP_SCHED
+enable RESOURCE_COUNTERS
+enable MEMCG
+disable NAMESPACES
+enable IKCONFIG
+enable IKCONFIG_PROC
+enable PRINTK_TIME
+disable DEBUG_INFO
+
+# Storage and filesystems.
+enable DEVTMPFS
+enable DEVTMPFS_MOUNT
+enable EXT4_FS
+enable LBDAF
+enable BLK_DEV_LOOP
+enable FUSE_FS
+enable CUSE
+enable REGULATOR
+enable REGULATOR_FIXED_VOLTAGE
+
+# Network: the robot's firewall script needs iptables.
+enable IPV6
+enable TUN
+enable NETFILTER
+enable NETFILTER_ADVANCED
+enable NF_CONNTRACK
+enable NF_CONNTRACK_IPV4
+enable NF_CONNTRACK_IPV6
+enable NETFILTER_XTABLES
+enable NETFILTER_XT_MATCH_STATE
+enable NETFILTER_XT_MATCH_CONNTRACK
+enable NETFILTER_XT_MATCH_LIMIT
+enable NETFILTER_XT_MATCH_MAC
+enable NETFILTER_XT_MATCH_MULTIPORT
+enable NETFILTER_XT_MATCH_COMMENT
+enable NETFILTER_XT_MATCH_PKTTYPE
+enable NETFILTER_XT_MARK
+enable IP_NF_IPTABLES
+enable IP_NF_FILTER
+enable IP_NF_TARGET_REJECT
+enable IP_NF_MANGLE
+enable NF_NAT
+enable NF_NAT_IPV4
+enable IP_NF_TARGET_MASQUERADE
+enable IP_NF_TARGET_REDIRECT
+enable IP6_NF_IPTABLES
+enable IP6_NF_FILTER
+enable IP6_NF_TARGET_REJECT
+
+# Paravirtual devices the launcher may attach.
+enable VIRTIO_MMIO
+enable VIRTIO_BLK
+enable VIRTIO_NET
+enable VIRTIO_CONSOLE
+enable HW_RANDOM
+enable HW_RANDOM_VIRTIO
+enable NET_9P
+enable NET_9P_VIRTIO
+enable 9P_FS
+
+# Stand-ins for robot hardware (used from P1 on).
+enable INPUT_EVDEV
+enable INPUT_MISC
+enable INPUT_UINPUT
+enable UHID
+enable SOUND
+enable SND
+enable SND_DRIVERS
+enable SND_ALOOP
+enable SND_DUMMY
+disable SND_ARMAACI
+
+# Not present in the virtual machine.
+disable FB
+disable USB

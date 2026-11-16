@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Run a virtual robot.
+
+    scripts/emu <profile> start           boot it
+    scripts/emu <profile> status          running or not
+    scripts/emu <profile> stop            shut down cleanly (power off after a minute)
+    scripts/emu <profile> kill            cut the power
+    scripts/emu <profile> exec '<cmd>'    run one shell command in the guest as root
+    scripts/emu <profile> shell           interactive root shell   (Ctrl-] leaves)
+    scripts/emu <profile> console         kernel and init messages (Ctrl-] leaves)
+"""
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from robotemu import image, emulator  # noqa: E402
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument('profile')
+parser.add_argument('action', choices=('start', 'status', 'stop', 'kill', 'exec', 'shell', 'console'))
+parser.add_argument('command', nargs='?')
+parser.add_argument('--timeout', type=int, default=120)
+args = parser.parse_args()
+machine = emulator.Emulator(image.load_profile(args.profile))
+if args.action == 'start':
+    print('started, pid', machine.start())
+elif args.action == 'status':
+    print(machine.status() or 'stopped')
+elif args.action == 'stop':
+    print(machine.stop())
+elif args.action == 'kill':
+    print(machine.kill())
+elif args.action == 'exec':
+    code, output = machine.execute(args.command or 'true', args.timeout)
+    print(output, end='')
+    raise SystemExit(code)
+else:
+    machine.attach(args.action)

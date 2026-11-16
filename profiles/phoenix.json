@@ -1,0 +1,18 @@
+{
+  "name": "phoenix",
+  "description": "Phoenix OS full-flash image: OS 13.0.7, services 13.0.8, BE 13.2.2.",
+  "image": {
+    "kind": "flash-archive",
+    "id": "13.0.7-services13.0.8-be13.2.2-20261014",
+    "manifestUrl": "https://jibo.io/flash/manifests/13.0.7-services13.0.8-be13.2.2-20261014.json",
+    "manifestSha256": "ab0042641f673c5ae6ec9f336e408fc946b4f6c1de0874d6278abd5089ef9083",
+    "archiveName": "phoenix-13.0.7-services13.0.8-be13.2.2-20261014.tar.bz2",
+    "url": "https://download.jibo.io/flash/images/13.0.7-services13.0.8-be13.2.2-20261014/b7d01c0b1d6a95d6a94926326fbd776fbf39a4b4c5f7092951c2ecd6a2783a76.tar.bz2",
+    "sha256": "b7d01c0b1d6a95d6a94926326fbd776fbf39a4b4c5f7092951c2ecd6a2783a76",
+    "size": 800854139
+  },
+  "mode": "int-developer",
+  "cloud": {
+    "hosts": {}
+  }
+}
