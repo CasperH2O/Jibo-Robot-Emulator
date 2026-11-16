@@ -1,0 +1,4 @@
+# Everything fetched, built or generated: tools, kernel builds, robot images, disks, logs.
+/data/
+__pycache__/
+*.pyc
