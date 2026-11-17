@@ -76,12 +76,12 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Microphone array | Sound card `ADC` | Loopback card with the real card's name; the bridge plays sound into its other end with the robot's `aplay` (`bridge/audio.py`) | Hold-to-talk | Works (P3): the robot recognises its wake word in sound sent this way |
 | Speaker | Sound card `TLV320DAC3100` | The same, reversed, with the robot's `arecord` | Played when the robot pauses | Works (P3): the robot's voice is intelligible |
 | Screen | The generic mode-setting interface, 1280×720 | `kernel/stubs/vhw-display.c`; the host reads the picture from guest memory (`bridge/screen.py`) | The real picture | Works (P2) |
-| GPU (OpenGL) | `libosmesa.so` next to the skill runtime | Mesa's software renderer, built by `gl/build.sh` | Planned: draw the skill's WebGL in the browser instead | Works (P2), about 1 frame per robot-second |
-| Touchscreen, power button | `/dev/input/event1`, `event0` through uinput | Guest agent injects events | Clicks on the picture; a button | Partly (P2): events arrive, but as relative pointer movement |
+| GPU (OpenGL) | `libosmesa.so` next to the skill runtime | Mesa's software renderer, built by `gl/build.sh`, when no browser is showing the robot | The skill's WebGL calls are carried out in the browser (`web/gl.js`) | Works: the eye at 5 to 10 frames a second in the browser; one frame every few seconds in the robot alone |
+| Touchscreen, power button | `/dev/input/event1`, `event0` through uinput | Guest agent injects events, repeating a held finger as a panel does | Clicks on the picture; a button | Works: a touch starts the robot's first-contact |
 | 2 cameras + GPU image pipeline | A capture library replacing the GPU one | Frame feed carried into the guest | Webcam | P4; until then perception runs without cameras |
 | Wi-Fi | `eth0` on QEMU's user network | none | none | Works (P0) |
 | Bootloader, A/B slots | Direct kernel boot | Launcher picks the root partition per boot | none | P6 |
-| Cloud | Ordinary network; host names per profile | none in this repository | none | P3 |
+| Cloud | Its usual host names, over TLS | None in this repository. When a profile maps the names to servers of yours, a gateway in the bridge (`bridge/cloud.py`) carries the connections there | none | Works: the robot's services reach a local Phoenix and the main skill shows the eye |
 
 ## The pieces we own
 
@@ -90,10 +90,12 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Launcher | `robotemu/`, `scripts/` | Fetches and unpacks an image, builds the disk, starts and stops QEMU and the bridge |
 | Kernel | `kernel/` | Upstream 3.10.104 configuration, two stand-in drivers (`stubs/`), five small patches (`patches/`) |
 | Software OpenGL | `gl/` | Builds Mesa's off-screen renderer for the skill runtime |
-| Built-in page | `web/` | The robot's screen and body in a browser, served by the bridge |
+| Built-in page | `web/` | The robot's screen and body in a browser, served by the bridge. `gl-robot.js` is the script that reports a skill's WebGL calls from inside the robot; `gl.js` carries them out in the page |
+| WebGL forwarding | `bridge/gl.py`, `bridge/gl_state.py`, `bridge/ws.py` | Puts the reporting script into the skill's pages, passes the calls to the browsers, and keeps what each context holds so a browser can join at any time |
 | Init and guest agent | `vhw/init.c` | Runs before the robot's init: names devices, mounts configuration overrides and added files, creates the input devices, serves a root shell, and carries out the bridge's requests inside the robot |
 | Configuration overrides | `robotemu/overrides.py` | The few settings an emulator must change and the files it must add, computed from the emulator's disk at each start |
-| Bridge | `bridge/` | On the host: emulated motor boards, the inertial sensor's reading, command execution in the guest; later sound, screen, touch and the browser's API |
+| Bridge | `bridge/` | On the host: emulated motor boards, the inertial sensor's reading, sound, screen, touch, the browser's API, command execution in the guest, and the gateway to the profile's cloud |
+| Cloud settings | `robotemu/cloud.py` | From the profile's `cloud` section: the gateway's certificate authority, the robot's trust files with it appended, the hosts file and keys for the robot's own state |
 | Gate checks | `smoke/` | One scripted check per phase |
 
 ### Time scale
@@ -135,7 +137,7 @@ needs a library.
 | Request | Answer |
 |---|---|
 | `GET /` | The built-in page (`web/index.html`): screen, light ring, joint angles, touch, power button, sound |
-| `GET /state` | JSON: `joints` (neck, torso, pelvis angles in radians, as the robot's body service reports them), `boards` (per board: position in turns, velocity, mode, flags, `led` as red, green, blue from 0 to 1, packet counts), `screen` size, `agent`, `timescale` |
+| `GET /state` | JSON: `cloud` (the gateway's routes and counters, or null), `gl` (where the skill's WebGL is drawn: browsers connected, pages with the script, batches passed), `joints` (neck, torso, pelvis angles in radians, as the robot's body service reports them), `boards` (per board: position in turns, velocity, mode, flags, `led` as red, green, blue from 0 to 1, packet counts), `screen` size, `agent`, `timescale` |
 | `GET /screen.png` | The robot's screen now, 1280 × 720 |
 | `GET /screen` | JSON: its size, the share of it that is lit, a checksum that changes when the picture does |
 | `GET /screen/pixel?x=&y=` | JSON: the colour of one point |
@@ -145,6 +147,9 @@ needs a library.
 | `POST /power?down=1` | The power key goes down (1) or up (0) |
 | `GET /speaker?from=N` | What the robot's speaker played from byte position N on: 48 kHz, 2 channels, 16-bit little-endian. The header `X-Position` gives the position of the first byte returned; ask next for that plus the length. `from=-1` starts at "now" |
 | `POST /mic` | The body is sound for the robot's microphones: 16 kHz, 1 channel, 16-bit little-endian. It is played to all six microphones |
+| `GET /gl` (WebSocket) | For a page showing the robot: first a batch that rebuilds what the skill's WebGL contexts hold, then every batch of calls as the skill makes them. The format is described in `bridge/gl_state.py` |
+| `GET /gl/robot` (WebSocket) | For the script in the skill's page: it sends the batches |
+| `POST /gl/eval` | For tooling: evaluates the body as JavaScript in the skill's page; the debugging protocol's reply as JSON |
 | `POST /exec?timeout=S` | For tooling: runs the body as a shell command in the guest as root; JSON `status` and `output` |
 
 Sound follows the robot's clock. With the time scale at 2, a sentence the robot speaks for

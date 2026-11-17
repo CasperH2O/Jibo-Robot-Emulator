@@ -68,6 +68,8 @@ by feeding the robot's unmodified software an input and reading its own output.
 | Electron 1.4.3 accepts `--use-gl=osmesa` and then loads `libosmesa.so` from its own directory | `gl/build.sh`, `robotemu/overrides.py` | Experiment: Electron's own error message names the path |
 | The skill runtime reads the registry address and the skill's page from fixed argument positions | `robotemu/overrides.py` (the wrapper appends its switch) | Experiment |
 | The skill runtime is started by the system manager with the executable and arguments in its configuration; skills are started by name through `/skill/launch` | `robotemu/overrides.py` | Image: `jibo-system-manager.json`, the system manager's own web console |
+| The skill runtime is started with a debugging port, 9222, which listens inside the robot only and speaks the Chrome DevTools protocol; a script registered there with `Page.addScriptToEvaluateOnLoad` runs before a page's own scripts | `bridge/gl.py` | Image: the runtime's arguments in `jibo-system-manager.json`. The protocol: Chrome's public documentation. Experiment: the bridge's script is in place when the main skill makes its WebGL context |
+| The main skill draws through one WebGL context on one canvas, and deletes its shaders once they are linked into a program | `bridge/gl_state.py` | Experiment |
 | The skill started in each mode (`@be/be` in `normal`, `oobe-config` in `oobe`, none in the developer modes) | profiles | Image: `/usr/local/etc/jibo-ssm/jibo-ssm-<mode>.json` |
 | The main skill waits for the secure-transfer service's `hasBackupData`, which needs the robot's loop from its cloud | `profiles/be.json` | Experiment. Image: `@be/be/index.js`, `jibo-sts/service/SecureTransferService.js` |
 
@@ -80,6 +82,18 @@ by feeding the robot's unmodified software an input and reading its own output.
 | The face identifier `deepid` needs the graphics processor; `resnetfaceid` does not | `robotemu/overrides.py` | Experiment: the identity service stops with a CUDA error, and starts with the other identifier |
 | Perception starts without cameras when `CaptureSubsystem.player` is true | `robotemu/overrides.py` | Experiment. Image: the key is in `jibo-lps-service.json` |
 | The system manager waits `startup_timeout` for each service before starting the next | `robotemu/overrides.py` | Experiment. Image: `jibo-system-manager.json` |
+
+## Cloud
+
+| Fact | Used by | Source |
+|---|---|---|
+| `/etc/hosts` is a link into the var partition | `robotemu/cloud.py` | Image: the link itself |
+| The robot's keys are in `/var/jibo/credentials.json` with the fields `accessKeyId`, `secretAccessKey`, `region`; first-time setup obtains them for the robot's name | `robotemu/cloud.py` | Image: `oobe-config/behaviors/oobe/cloud-init.js` |
+| The cloud names follow from the region: `https://{region}.jibo.io` and `wss://{region}-socket.jibo.io` for the cloud client; the speech hub's name per region | `profiles/phoenix.json` | Image: `@jibo/jibo-server-client/lib/region_config.json`, `jibo-jetstream-service.json`, `jibo-server-service.json` |
+| The cloud client trusts only the authorities in `lib/http/phoenix-ca.pem` beside it (six copies); native services use the system bundle | `profiles/phoenix.json` (`cloud.trust`) | Image: `@jibo/jibo-server-client/lib/http/node.js`; `/etc/ssl/cert.pem`. Experiment: with the emulator's authority appended, the robot's services complete their requests |
+| Requests are signed with AWS Signature Version 4 | `bridge/cloud.py` | Image: the `aws4` module and the client's signers. The algorithm: Amazon's public documentation and test vectors. Experiment: the gateway reproduces every signature the robot sends |
+| The touch library passes a touch on only when further samples follow | `vhw/init.c` | Image: `/etc/ts.conf` (variance and dejitter filters). Experiment: the X server reports the button down only when the finger is reported repeatedly |
+| With keys for a cloud that knows it, the main skill leaves its start-up picture and shows "Touch", then the eye | `profiles/be.json` | Experiment |
 
 ## Sound
 

@@ -14,6 +14,9 @@ Exit status 0 means every check passed.
 
 Not checked here: that the robot then understands a question and answers it. That needs a
 cloud the robot is paired with.
+
+Run it on a robot in a developer mode. In mode "normal" the main skill decides when the robot
+listens, and while it waits to be set up the wake word is not recognised.
 """
 import json
 import struct

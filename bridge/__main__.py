@@ -28,8 +28,10 @@ import urllib.parse
 import uuid
 import zlib
 
-from . import boards, imu, packets
+from . import boards, imu, packets, ws
 from .audio import Audio
+from .cloud import Gateway
+from .gl import Forwarder
 from .screen import Screen
 
 TICK = 0.005
@@ -164,6 +166,14 @@ class Agent:
         self.jobs[job.id] = job
         return job
 
+    def connect(self, port, on_output):
+        """Connect to a TCP port that listens inside the robot (127.0.0.1 there). Returns a
+        job: feed() sends, on_output receives, shut() closes, done resolves when it has ended."""
+        job = Job(self, uuid.uuid4().hex[:12], on_output)
+        self.send(f'tcp {job.id} {int(port)}')
+        self.jobs[job.id] = job
+        return job
+
     async def run(self, command, timeout):
         """Run a shell command in the guest; returns (exit status, output)."""
         job = self.start(command)
@@ -238,19 +248,26 @@ def web_file(path):
         return None
 
 
-async def serve_http(ports, agent, screen, audio, model, reader, writer):
+async def serve_http(ports, agent, screen, audio, model, gateway, forwarder, reader, writer):
     status, body = '200 OK', {}
     try:
         request = (await asyncio.wait_for(reader.readline(), 5)).split()
-        length = 0
+        length, headers = 0, {}
         while header := (await asyncio.wait_for(reader.readline(), 5)).strip():
             name, _, value = header.partition(b':')
+            headers[name.lower()] = value.strip()
             if name.lower() == b'content-length':
                 length = int(value)
         content = await asyncio.wait_for(reader.readexactly(length), 30) if length else b''
         method, target = (request + [b'', b''])[:2]
         path, _, query = target.decode().partition('?')
         query = dict(urllib.parse.parse_qsl(query))
+        if (forwarder and path in ('/gl', '/gl/robot') and headers.get(b'upgrade', b'').lower() == b'websocket'
+                and b'sec-websocket-key' in headers):
+            # The skill's WebGL calls, from the skill's page in the robot to the browsers (gl.py).
+            writer.write(ws.accept(headers[b'sec-websocket-key'].decode()))
+            await (forwarder.serve_robot if path == '/gl/robot' else forwarder.serve_browser)(reader, writer)
+            return
         page = web_file(path) if method == b'GET' else None
         picture = ('image/png', screen.png()) if path == '/screen.png' else None
         if page or (picture and picture[1]):
@@ -295,7 +312,11 @@ async def serve_http(ports, agent, screen, audio, model, reader, writer):
                     'ports': {port.name: {'dropped': port.decoder.dropped, 'unknown': port.unknown}
                               for port in ports},
                     'agent': bool(agent.writer), 'timescale': TIMESCALE,
-                    'screen': {'width': screen.width, 'height': screen.height}}
+                    'screen': {'width': screen.width, 'height': screen.height},
+                    # The gateway to the profile's cloud (bridge/cloud.py), or null without one.
+                    'cloud': gateway.state() if gateway else None,
+                    # Where the skill's WebGL is drawn (bridge/gl.py), or null when not forwarded.
+                    'gl': forwarder.state() if forwarder else None}
         elif path == '/exec' and method == b'POST':
             try:
                 code, output = await agent.run(content.decode().strip(), float(query.get('timeout', 120)))
@@ -315,6 +336,12 @@ async def serve_http(ports, agent, screen, audio, model, reader, writer):
                 agent.send('release' if path == '/release' else f"power {int(query.get('down', 1))}")
             except ConnectionError as error:
                 status, body = '503 Service Unavailable', {'error': str(error)}
+        elif path == '/gl/eval' and method == b'POST' and forwarder:
+            # For tooling: the body is JavaScript to evaluate in the skill's page in the robot.
+            try:
+                body = await forwarder.evaluate(content.decode(), float(query.get('timeout', 60)))
+            except (ConnectionError, asyncio.TimeoutError, asyncio.CancelledError) as error:
+                status, body = '503 Service Unavailable', {'error': repr(error)}
         elif path == '/override':
             # Diagnostic: /override?board=neck&packet=MOTOR_STATE&motorFlags=1 forces a field
             # in that board's reports; without fields it clears the packet's overrides.
@@ -348,6 +375,8 @@ async def main():
     parser.add_argument('--ram', default='', help="the file holding the emulator's memory, to read the screen from")
     parser.add_argument('--timescale', type=float, default=1.0,
                         help="how many times slower than real time the emulator's clock runs")
+    parser.add_argument('--no-gl-forwarding', action='store_true',
+                        help="leave the skill's WebGL to the robot's software renderer")
     args = parser.parse_args()
     global TIMESCALE
     TIMESCALE = args.timescale
@@ -364,12 +393,23 @@ async def main():
     agent = Agent()
     screen = Screen(args.ram)
     audio = Audio(agent, TIMESCALE)
-    server = await asyncio.start_server(lambda r, w: serve_http(ports, agent, screen, audio, model, r, w),
-                                        '127.0.0.1', args.port)
+    # The profile's cloud, if it names one: cloud.json is written by the launcher.
+    gateway = None
+    try:
+        with open('cloud.json') as handle:
+            gateway = Gateway(json.load(handle))
+    except OSError:
+        pass
+    # Drawing the skill's WebGL in the browser (gl.py), unless switched off.
+    forwarder = None if args.no_gl_forwarding else Forwarder(agent, f'{HOST_ADDRESS}:{args.port}', log)
+    server = await asyncio.start_server(
+        lambda r, w: serve_http(ports, agent, screen, audio, model, gateway, forwarder, r, w),
+        '127.0.0.1', args.port)
     log(f'serving http://127.0.0.1:{args.port}/state, time scale {TIMESCALE:g}')
     async with server:
         await asyncio.gather(*(serve_port(port) for port in ports), watch_screen(agent, screen),
-                             keep_host_reachable(agent),
+                             keep_host_reachable(agent), *([gateway.serve()] if gateway else []),
+                             *([forwarder.serve()] if forwarder else []),
                              audio.serve_speaker(), audio.serve_microphones(), agent.serve(
             lambda: imu.resting_accel(model, imu.board_turns(body)) if model else None))
 

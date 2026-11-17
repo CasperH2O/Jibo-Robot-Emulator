@@ -13,7 +13,21 @@
   },
   "mode": "int-developer",
   "cloud": {
-    "hosts": {}
+    "hosts": {
+      "api.jibo.io": "http://127.0.0.1:9012",
+      "api-socket.jibo.io": "http://127.0.0.1:9012",
+      "neo-hub.jibo.io": "http://127.0.0.1:9000"
+    },
+    "credentials": "cloud/credentials.json",
+    "trust": [
+      "/etc/ssl/certs/ca-certificates.crt",
+      "/usr/lib/node_modules/@jibo/jibo-server-client/lib/http/phoenix-ca.pem",
+      "/usr/lib/node_modules/@jibo/jibo-log-client/node_modules/@jibo/jibo-server-client/lib/http/phoenix-ca.pem",
+      "/usr/lib/node_modules/@jibo/jibo-ota-updater/node_modules/@jibo/jibo-server-client/lib/http/phoenix-ca.pem",
+      "/usr/local/bin/jibo-ssm/node_modules/@jibo/jibo-server-client/lib/http/phoenix-ca.pem",
+      "/opt/jibo/Jibo/Skills/@be/be/node_modules/@jibo/jibo-server-client/lib/http/phoenix-ca.pem",
+      "/opt/jibo/Jibo/Skills/oobe-config/node_modules/@jibo/jibo-server-client/lib/http/phoenix-ca.pem"
+    ]
   },
   "timescale": 2,
   "audio": {

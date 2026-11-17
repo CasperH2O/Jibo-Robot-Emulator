@@ -7,7 +7,7 @@ the original file inside the running robot. docs/DEVIATIONS.md lists each overri
 import json
 import subprocess
 
-from . import disk
+from . import cloud, disk
 from .paths import SYSTEM
 
 TOOLS = '/usr/sbin:/sbin:/usr/bin:/bin'
@@ -99,7 +99,11 @@ OVERRIDES = (
 )
 
 
-def read(profile, partition, path):
+# Where the robot mounts its partitions (its /etc/fstab), longest path first.
+MOUNTS = (('/usr/local', 'services'), ('/var', 'var'), ('/opt', 'skills'), ('', 'rootfsA'))
+
+
+def read(profile, partition, path, missing_ok=False):
     """A file's content from one partition of the emulator's disk (the emulator must be stopped)."""
     target = disk.vm_dir(profile)
     layout = json.loads((target / 'disk.json').read_text())['partitions']
@@ -107,9 +111,17 @@ def read(profile, partition, path):
     result = subprocess.run(['debugfs', '-R', f'cat {path}', f"{target / 'disk.img'}?offset={start}"],
                             env={'PATH': TOOLS}, capture_output=True)
     if result.returncode or not result.stdout:
+        if missing_ok:
+            return None
         raise SystemExit(f'Cannot read {path} from the {partition} partition: '
                          + result.stderr.decode(errors='replace')[-300:])
     return result.stdout
+
+
+def read_robot(profile, path, missing_ok=False):
+    """A file's content by its path in the running robot."""
+    prefix, partition = next(mount for mount in MOUNTS if path.startswith(mount[0] + '/'))
+    return read(profile, partition, path[len(prefix):], missing_ok)
 
 
 def build(profile, timescale):
@@ -119,7 +131,14 @@ def build(profile, timescale):
         content = change(read(profile, partition, path), profile, timescale)
         if content is not None:
             files[target] = content
+    # The certificate authority of this emulator's cloud gateway, added to the robot's trust files.
+    files.update(cloud.trust(profile, lambda path: read_robot(profile, path)))
     return files
+
+
+def seeds(profile):
+    """{path on the robot's var partition: (text, mode)}: per-robot state the profile sets."""
+    return cloud.state(profile, lambda path: read_robot(profile, path, missing_ok=True))
 
 
 def additions(_profile):

@@ -12,6 +12,7 @@
  *   vhw.shell=<tty>      serve a root shell on this serial port, for the host's tooling
  */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -19,14 +20,17 @@
 #include <linux/input.h>
 #include <linux/uinput.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define NEWROOT "/newroot"
@@ -34,7 +38,8 @@
 #define TOUCH_WIDTH 1280
 #define TOUCH_HEIGHT 720
 /* At most this many configuration overrides, and as many added files. */
-#define OVERRIDES 16
+#define OVERRIDES 32
+#define SEEDS 8
 
 /* Messages go to the console, next to the kernel's own. */
 static void say(const char *format, ...)
@@ -218,10 +223,22 @@ static void input_create_all(void)
 	touch_screen = input_create("synaptics_dsx", touch_keys, touch_axes, touch_ranges, 1);
 }
 
-/* One finger: down or moved to (x, y), or lifted (x < 0). */
+/* One finger: down or moved to (x, y), or lifted (x < 0).
+ *
+ * A capacitive panel reports a finger many times a second for as long as it is down, never at
+ * exactly the same point twice. The robot's touch library is built for that: its filters pass
+ * a touch on only once more samples follow it. So while the finger is down, input_held()
+ * reports it again every TOUCH_PERIOD_MS, one pixel to and fro. (The kernel drops a report
+ * that changes nothing.) */
+#define TOUCH_PERIOD_MS 12
+static int touch_x = -1, touch_y;
+
 static void input_touch(int x, int y)
 {
 	static int touching, tracking;
+
+	touch_x = x;
+	touch_y = y;
 
 	input_event_write(touch_screen, EV_ABS, ABS_MT_SLOT, 0);
 	if (x < 0) {
@@ -247,6 +264,27 @@ static void input_touch(int x, int y)
 	input_event_write(touch_screen, EV_SYN, SYN_REPORT, 0);
 }
 
+/* The next report of a finger that is still down, when it is due. */
+static void input_held(void)
+{
+	static struct timespec last;
+	static int wobble;
+	struct timespec now;
+	int x;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	if (touch_x < 0 || (now.tv_sec - last.tv_sec) * 1000 + (now.tv_nsec - last.tv_nsec) / 1000000 <
+			   TOUCH_PERIOD_MS)
+		return;
+	last = now;
+	x = touch_x + (wobble ^= 1);
+	if (x >= TOUCH_WIDTH)
+		x = touch_x - 1;
+	input_event_write(touch_screen, EV_ABS, ABS_MT_POSITION_X, x);
+	input_event_write(touch_screen, EV_ABS, ABS_X, x);
+	input_event_write(touch_screen, EV_SYN, SYN_REPORT, 0);
+}
+
 /* ---- the guest agent ---------------------------------------------------------------------
  * Carries out the host bridge's requests inside the robot. It talks over a virtio serial port,
  * in lines, and runs inside the robot's root.
@@ -258,6 +296,8 @@ static void input_touch(int x, int y)
  *   pipe ID COMMAND      the same, with an input the host can write to:
  *   feed ID HEX            some input for command ID, hex-encoded
  *   shut ID                end of input for command ID
+ *   tcp ID PORT          connect to a TCP port on the robot itself (127.0.0.1); from then on
+ *                        the connection is "command" ID: feed it, read its output, shut it
  *   touch X Y            a finger touches the screen at, or moves to, this point
  *   release              the finger lifts
  *   power 1|0            the power key goes down or up
@@ -265,9 +305,9 @@ static void input_touch(int x, int y)
  *   out ID HEX           some output of command ID (stdout and stderr), hex-encoded
  *   end ID STATUS        command ID has finished with this exit status
  */
-#define JOBS 8
+#define JOBS 16
 static struct job {
-	pid_t pid;
+	pid_t pid;	/* 0: free; -1: a connection (see agent_connect), not a process */
 	int out;	/* read end of the command's output pipe */
 	int in;		/* write end of its input pipe, or -1 */
 	char id[24];
@@ -334,6 +374,35 @@ static void agent_run(int port, const char *id, const char *command, int with_in
 	strcpy(jobs[i].id, id);
 }
 
+/* A connection to a service that listens only inside the robot, such as the skill runtime's
+ * debugging port. It is kept like a command: what the host feeds goes to the service, what the
+ * service sends is the output, and it ends when either side closes. */
+static void agent_connect(int port, const char *id, int tcp_port)
+{
+	struct sockaddr_in address;
+	char line[80];
+	int i, fd = socket(AF_INET, SOCK_STREAM, 0);
+
+	memset(&address, 0, sizeof address);
+	address.sin_family = AF_INET;
+	address.sin_port = htons(tcp_port);
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	for (i = 0; i < JOBS && jobs[i].pid; i++)
+		;
+	if (i == JOBS || strlen(id) >= sizeof jobs[i].id || fd < 0 ||
+	    connect(fd, (struct sockaddr *)&address, sizeof address) < 0) {
+		if (fd >= 0)
+			close(fd);
+		snprintf(line, sizeof line, "end %.20s 126\n", id);
+		agent_send(port, line);
+		return;
+	}
+	jobs[i].pid = -1;
+	jobs[i].out = fd;
+	jobs[i].in = dup(fd);
+	strcpy(jobs[i].id, id);
+}
+
 static int hex_digit(char c)
 {
 	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
@@ -353,6 +422,8 @@ static void agent_feed(const char *id, const char *hex)
 	if (i == JOBS)
 		return;
 	if (!hex) {
+		if (jobs[i].pid < 0)	/* a connection: closing it ends it */
+			shutdown(jobs[i].out, SHUT_RDWR);
 		close(jobs[i].in);
 		jobs[i].in = -1;
 		return;
@@ -364,7 +435,7 @@ static void agent_feed(const char *id, const char *hex)
 			break;
 		data[length++] = high << 4 | low;
 	}
-	if (write(jobs[i].in, data, length) < 0 && errno != EAGAIN)
+	if (write(jobs[i].in, data, length) < 0 && errno != EAGAIN && errno != EPIPE)
 		say("agent: feed %s: %s", id, strerror(errno));
 }
 
@@ -392,7 +463,8 @@ static void agent_job_output(int port, struct job *job)
 	close(job->out);
 	if (job->in >= 0)
 		close(job->in);
-	waitpid(job->pid, &status, 0);
+	if (job->pid > 0)
+		waitpid(job->pid, &status, 0);
 	snprintf(line, sizeof line, "end %s %d\n", job->id,
 		 WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
 	agent_send(port, line);
@@ -430,6 +502,8 @@ static void agent_line(int port, char *line)
 			agent_run(port, rest, command, line[0] == 'p');
 		else if (!strcmp(line, "feed"))
 			agent_feed(rest, command);
+		else if (!strcmp(line, "tcp"))
+			agent_connect(port, rest, atoi(command));
 	}
 }
 
@@ -444,6 +518,7 @@ static void serve_agent(void)
 	if (fork() != 0)
 		return;
 	enter_robot_root();
+	signal(SIGPIPE, SIG_IGN);	/* a command or connection that has gone must not end the agent */
 	input_create_all();
 	for (;;) {
 		struct pollfd fds[1 + JOBS];
@@ -470,8 +545,10 @@ static void serve_agent(void)
 				fds[count].fd = jobs[i].out;
 				fds[count++].events = POLLIN;
 			}
-			if (poll(fds, count, 1000) < 0 && errno != EINTR)
+			i = poll(fds, count, touch_x < 0 ? 1000 : TOUCH_PERIOD_MS);
+			if (i < 0 && errno != EINTR)
 				break;
+			input_held();
 			for (i = 1; i < count; i++)
 				if (fds[i].revents)
 					agent_job_output(port, polled[i - 1]);
@@ -497,6 +574,20 @@ static void serve_agent(void)
 		}
 		close(port);
 		used = 0;
+		/* The host has gone: what it started ends with it, so that a returning host finds
+		 * no half of an old conversation (a recording, a debugging session) still open. */
+		for (i = 0; i < JOBS; i++) {
+			if (!jobs[i].pid)
+				continue;
+			if (jobs[i].pid > 0) {
+				kill(-jobs[i].pid, SIGKILL);
+				waitpid(jobs[i].pid, NULL, 0);
+			}
+			close(jobs[i].out);
+			if (jobs[i].in >= 0)
+				close(jobs[i].in);
+			jobs[i].pid = 0;
+		}
 		sleep(1);
 	}
 }
@@ -576,11 +667,37 @@ static int add_file(const char *source, const char *target, int number)
  * /overrides/list naming the file each one replaces. The robot's partitions stay untouched:
  * each replacement is kept in memory and mounted over its original, as soon as the
  * filesystem holding the original has been mounted by the robot's own init. */
+/* Is the robot's /var its own partition yet (mounted by the robot's init)? */
+static int var_mounted(void)
+{
+	struct stat root, var;
+
+	return stat("/", &root) == 0 && stat("/var", &var) == 0 && root.st_dev != var.st_dev;
+}
+
+/* Per-robot state. /var holds what makes a robot this robot: its mode, its identity, the keys
+ * its cloud gave it. The launcher packs what the profile says about those as /seeds/<n>, with
+ * /seeds/list giving each file's mode and path. They are written into /var, not mounted over
+ * it, as soon as the robot's init has mounted it: the robot can change them as it would its
+ * own, until the next start. */
+static void write_seed(const char *from, const char *target, unsigned int mode)
+{
+	char fresh[216];
+
+	snprintf(fresh, sizeof fresh, "%s.vhw", target);
+	if (copy_file(from, fresh) < 0 || chmod(fresh, mode) < 0 || rename(fresh, target) < 0)
+		say("state %s: %s", target, strerror(errno));
+	else
+		say("state written: %s", target);
+	unlink(from);
+}
+
 static void serve_overrides(void)
 {
-	static char target[OVERRIDES][200], addition[OVERRIDES][200];
+	static char target[OVERRIDES][200], addition[OVERRIDES][200], seed[SEEDS][200];
 	char from[64], to[64];
-	int number[2 * OVERRIDES], count = 0, added = 0, pending, tries, i;
+	int number[2 * OVERRIDES], count = 0, added = 0, seeds = 0, pending, tries, i;
+	unsigned int mode[SEEDS];
 	FILE *list = fopen("/overrides/list", "r");
 
 	mkdir(NEWROOT "/dev/.vhw", 0755);
@@ -606,7 +723,18 @@ static void serve_overrides(void)
 	}
 	if (list)
 		fclose(list);
-	if ((!count && !added) || fork() != 0)
+	list = fopen("/seeds/list", "r");
+	while (list && seeds < SEEDS && fscanf(list, "%d %o %199s", &i, &mode[seeds], seed[seeds]) == 3) {
+		snprintf(from, sizeof from, "/seeds/%d", i);
+		snprintf(to, sizeof to, NEWROOT "/dev/.vhw/state%d", seeds);
+		if (copy_file(from, to) < 0 || chmod(to, 0600) < 0)
+			say("state %s: %s", seed[seeds], strerror(errno));
+		else
+			seeds++;
+	}
+	if (list)
+		fclose(list);
+	if ((!count && !added && !seeds) || fork() != 0)
 		return;
 	enter_robot_root();
 	for (i = 0; i < added; i++) {
@@ -617,7 +745,14 @@ static void serve_overrides(void)
 			say("addition in place: %s", addition[i]);
 		unlink(from);
 	}
-	for (pending = count, tries = 0; pending && tries < 3000; tries++) {
+	for (pending = count, tries = 0; (pending || seeds) && tries < 3000; tries++) {
+		if (seeds && var_mounted()) {
+			for (i = 0; i < seeds; i++) {
+				snprintf(from, sizeof from, "/dev/.vhw/state%d", i);
+				write_seed(from, seed[i], mode[i]);
+			}
+			seeds = 0;
+		}
 		for (i = 0; i < count; i++) {
 			if (!target[i][0] || access(target[i], F_OK) < 0)
 				continue;
@@ -634,6 +769,8 @@ static void serve_overrides(void)
 	for (i = 0; i < count; i++)
 		if (target[i][0])
 			say("override %s: the file never appeared", target[i]);
+	if (seeds)
+		say("state: /var was never mounted");
 	_exit(0);
 }
 

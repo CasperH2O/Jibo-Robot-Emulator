@@ -7,10 +7,11 @@ skill runtime. Only the hardware is replaced: motor boards, microphones, speaker
 screen and touch become stubs that connect to a browser page.
 
 **Status: early.** The robot's own init boots, all its native services start, its real motion
-stack drives emulated motor boards, its real skill runtime draws on a virtual screen, and it
-speaks and hears its wake word through a page in your browser (phases P0 to P3, the last two
-in part). It runs in slow motion, drawing is very slow, and the robot's face and its answers
-do not appear yet because they need a cloud the robot is paired with.
+stack drives emulated motor boards, and it speaks and hears its wake word through a page in
+your browser. Registered with a cloud of your choosing, its main skill shows Jibo's eye, which
+your browser draws from the skill's own WebGL calls (phases P0 to P3, the last two in part).
+It runs in slow motion, twice slower than real time, and a spoken question is not answered
+yet.
 
 This repository contains **no robot software**. You download a community OS image or bring a
 backup of your own robot; see [docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md). It also ships
@@ -49,9 +50,13 @@ Things to know:
   `http://127.0.0.1:28181/registry`, the body service at 28282, and so on.
 - **The emulated hardware's state** is at `http://127.0.0.1:8290/state`.
 - **The robot starts in the developer mode `int-developer`:** all services run, the screen
-  shows the robot's "ready" mark, and skills start when asked to. In mode `normal`, like a
-  robot in use, the main skill starts by itself; without a cloud the robot is paired with it
-  stops at its start-up picture, and while it draws, the robot is too busy to move well.
+  shows the robot's "ready" mark, and skills start when asked to. `scripts/emu phoenix start
+  --mode normal` boots it like a robot in use, from then on: the main skill starts by itself.
+  Without keys for a cloud ([docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md)) it stops at its
+  start-up picture, and it does not listen for its wake word there.
+- **Keep the built-in page open** (`http://127.0.0.1:8290/`) while a skill is on the screen:
+  the browser then draws the skill's 3D graphics. Without it the robot draws them itself, a
+  frame every few seconds, and has little time left for anything else.
 
 ## Documents
 

@@ -15,6 +15,32 @@ profile obtains a robot image, or you supply one.
 
 `scripts/setup --check` reports which inputs are present.
 
+## Giving the robot a cloud
+
+A profile's `cloud` section says where the robot's cloud is; this repository starts no server.
+
+```json
+"cloud": {
+  "hosts": {"api.jibo.io": "http://127.0.0.1:9012", "neo-hub.jibo.io": "http://127.0.0.1:9000"},
+  "credentials": "cloud/credentials.json",
+  "trust": ["/etc/ssl/certs/ca-certificates.crt"]
+}
+```
+
+- **`hosts`**: each host name the robot uses for its cloud, and the plain-HTTP address of the
+  server that should answer for it. The Phoenix profile maps the three names of the Phoenix
+  image to a Phoenix server on this machine at its usual ports. Leave `hosts` empty to let the
+  robot reach the real names on the internet.
+- **`credentials`**: a file under `data/robots/<profile>/` holding the keys your cloud issued when
+  you registered a robot there: `{"accessKeyId": "...", "secretAccessKey": "...", "region": "api"}`.
+  Register the robot under the name in its identity, `robot-emu-<profile>`. Until the file
+  exists the robot behaves as one that was never set up: the main skill waits at its start-up
+  picture. The file never leaves `data/`.
+- **`trust`**: the files on the robot that list the certificate authorities it trusts.
+
+[DEVIATIONS.md](DEVIATIONS.md) says what the launcher does with these. After a change, stop
+and start the emulator.
+
 ## Host requirements
 
 - Linux on x86-64 (WSL2 works). Debian or Ubuntu for now: `scripts/setup` unpacks `.deb`

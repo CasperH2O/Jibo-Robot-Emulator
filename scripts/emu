@@ -2,6 +2,8 @@
 """Run a virtual robot.
 
     scripts/emu <profile> start           boot it
+    scripts/emu <profile> start --mode M  boot it in robot mode M from now on: normal (the main skill
+                                         starts by itself) or int-developer (skills start when asked)
     scripts/emu <profile> status          running or not
     scripts/emu <profile> stop            shut down cleanly (cuts the power if that takes too long)
     scripts/emu <profile> kill            cut the power
@@ -22,10 +24,12 @@ parser.add_argument('profile')
 parser.add_argument('action', choices=('start', 'status', 'stop', 'kill', 'exec', 'shell', 'console', 'bridge'))
 parser.add_argument('command', nargs='?')
 parser.add_argument('--timeout', type=int, default=120)
+parser.add_argument('--mode', choices=('normal', 'int-developer', 'developer', 'oobe'),
+                    help='with start: the robot mode to boot in, from this start on')
 args = parser.parse_args()
 machine = emulator.Emulator(image.load_profile(args.profile))
 if args.action == 'start':
-    print('started, pid', machine.start())
+    print('started, pid', machine.start(args.mode))
 elif args.action == 'status':
     print(machine.status() or 'stopped')
 elif args.action == 'stop':

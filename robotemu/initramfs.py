@@ -26,10 +26,20 @@ def _packed(directory, files):
     return members + [(f'{directory}/list', 0o100644, listing.encode(), (0, 0))]
 
 
-def build(overrides=None, additions=None, out=None):
+def _seeded(files):
+    """cpio members for {path on the robot's var partition: (content, mode)}."""
+    members, listing = [('seeds', 0o040755, b'', (0, 0))], ''
+    for number, (target, (content, mode)) in enumerate(sorted(files.items())):
+        members.append((f'seeds/{number}', 0o100600, content.encode(), (0, 0)))
+        listing += f'{number} {mode:o} {target}\n'
+    return members + [('seeds/list', 0o100644, listing.encode(), (0, 0))]
+
+
+def build(overrides=None, additions=None, seeds=None, out=None):
     """Compile vhw/init.c and pack it, with the files init is to put in place: overrides
     replace an existing file, additions put a new file into an existing directory (both
-    {path in the robot: content}). Returns the archive's path."""
+    {path in the robot: content}), seeds are written into the robot's own state on /var
+    ({path: (text, mode)}). Returns the archive's path."""
     OUT.mkdir(parents=True, exist_ok=True)
     binary = OUT / 'init'
     subprocess.run([str(GCC), '-static', '-Os', '-Wall', '-Wextra', '-Werror', '-o', str(binary),
@@ -37,7 +47,8 @@ def build(overrides=None, additions=None, out=None):
     members = [('dev', 0o040755, b'', (0, 0)), ('proc', 0o040755, b'', (0, 0)),
                ('newroot', 0o040755, b'', (0, 0)), ('dev/console', 0o020600, b'', (5, 1)),
                ('init', 0o100755, binary.read_bytes(), (0, 0))]
-    members += _packed('overrides', overrides or {}) + _packed('additions', additions or {})
+    members += (_packed('overrides', overrides or {}) + _packed('additions', additions or {})
+                + _seeded(seeds or {}))
     archive = b''.join(_entry(i + 1, name, mode, data, rdev)
                        for i, (name, mode, data, rdev) in enumerate(members))
     archive += _entry(0, 'TRAILER!!!', 0)

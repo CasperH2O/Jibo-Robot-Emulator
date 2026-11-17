@@ -29,6 +29,12 @@
   #screen { width: 100%; height: 100%; object-fit: contain; display: block; cursor: pointer;
             touch-action: none; user-select: none; -webkit-user-drag: none; }
   #screen-off { position: absolute; color: #8b96a8; text-align: center; padding: 12px; }
+  #screen-wrap { cursor: pointer; touch-action: none; user-select: none; }
+  #gl { position: absolute; inset: 0; pointer-events: none; }
+  #gl canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  /* While 3D graphics are drawn here, the robot's own screen still has everything else on the
+     skill's page (text, pictures). It goes on top, and its black lets the 3D picture through. */
+  #screen-wrap.forwarded #screen { position: absolute; inset: 0; mix-blend-mode: lighten; }
   .ring { height: 14px; border-radius: 7px; margin-top: 10px; border: 1px solid var(--line);
           background: #000; transition: background .2s, box-shadow .2s; }
   .dials { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
@@ -58,11 +64,14 @@
     <h2>Screen</h2>
     <div id="screen-wrap">
       <img id="screen" alt="The robot's screen" draggable="false" hidden>
+      <div id="gl"></div>
       <div id="screen-off">Nothing is displayed yet.</div>
     </div>
     <div class="ring" id="ring" title="Light ring"></div>
     <p class="note">Click or drag on the screen to touch it. The robot runs in slow motion: its clock is
       <span id="scale">several</span> times slower than yours.</p>
+    <p class="note"><label><input type="checkbox" id="draw-here" checked> Draw the robot's 3D graphics in this
+      browser</label> <span id="draw-note"></span></p>
   </section>
 
   <div class="stack">
@@ -92,10 +101,12 @@
         <dt>Guest agent</dt><dd id="s-agent">–</dd>
         <dt>Motor boards</dt><dd id="s-boards">–</dd>
         <dt>Screen</dt><dd id="s-screen">–</dd>
+        <dt>3D drawing</dt><dd id="s-gl">–</dd>
       </dl>
     </section>
   </div>
 </main>
+<script src="/gl.js"></script>
 <script>
 'use strict';
 const AXES = [['neck', 'Head'], ['torso', 'Torso'], ['pelvis', 'Base']];
@@ -172,30 +183,68 @@ async function refreshScreen() {
   }
 }
 
+// 3D graphics. The robot has no graphics processor, so while this page is open the skill's
+// WebGL calls are sent here and carried out by this browser (gl.js); the picture above then
+// comes from here rather than from the robot's own, much slower, drawing.
+const replayer = new Replayer($('gl'), showDrawing);
+let drawing = null, robotPage = false;
+function showDrawing() {
+  const here = replayer.stats.shown !== null;
+  $('gl').hidden = !here;
+  $('screen-wrap').classList.toggle('forwarded', here);
+  $('s-gl').textContent = !$('draw-here').checked ? 'in the robot (switched off here)'
+    : here ? 'in this browser' : robotPage ? 'in this browser, once the skill draws' : 'in the robot';
+  $('draw-note').textContent = replayer.stats.errors
+    ? `(${replayer.stats.errors} calls failed here; last: ${replayer.stats.lastError})` : '';
+}
+function connectDrawing() {
+  if (!$('draw-here').checked || drawing) return;
+  drawing = new WebSocket(`ws://${location.host}/gl`);
+  drawing.binaryType = 'arraybuffer';
+  drawing.onmessage = event => {
+    if (typeof event.data !== 'string') { replayer.receive(event.data); return; }
+    const message = JSON.parse(event.data);
+    if ('robot' in message) {
+      robotPage = message.robot;
+      if (!robotPage) replayer.reset();
+      showDrawing();
+    }
+  };
+  drawing.onclose = () => { drawing = null; robotPage = false; replayer.reset(); showDrawing(); };
+}
+$('draw-here').addEventListener('change', () => {
+  if (!$('draw-here').checked && drawing) drawing.close();
+  connectDrawing();
+  showDrawing();
+});
+setInterval(connectDrawing, 2000);
+setInterval(showDrawing, 1000);
+connectDrawing();
+
 // Touch: pointer position on the picture, in the robot's 1280 × 720 screen coordinates.
 function screenPoint(event) {
-  const box = $('screen').getBoundingClientRect();
+  const box = $('screen-wrap').getBoundingClientRect();
   const scale = Math.min(box.width / 1280, box.height / 720);
   const left = box.left + (box.width - 1280 * scale) / 2, top = box.top + (box.height - 720 * scale) / 2;
   const x = Math.round((event.clientX - left) / scale), y = Math.round((event.clientY - top) / scale);
   return x >= 0 && x < 1280 && y >= 0 && y < 720 ? [x, y] : null;
 }
 let touching = false, lastSent = 0;
-$('screen').addEventListener('pointerdown', event => {
+$('screen-wrap').addEventListener('pointerdown', event => {
   const point = screenPoint(event);
   if (!point) return;
   touching = true;
-  $('screen').setPointerCapture(event.pointerId);
+  $('screen-wrap').setPointerCapture(event.pointerId);
   post(`/touch?x=${point[0]}&y=${point[1]}`);
 });
-$('screen').addEventListener('pointermove', event => {
+$('screen-wrap').addEventListener('pointermove', event => {
   const point = screenPoint(event);
   if (!touching || !point || performance.now() - lastSent < 50) return;
   lastSent = performance.now();
   post(`/touch?x=${point[0]}&y=${point[1]}`);
 });
 for (const kind of ['pointerup', 'pointercancel']) {
-  $('screen').addEventListener(kind, () => { if (touching) { touching = false; post('/release'); } });
+  $('screen-wrap').addEventListener(kind, () => { if (touching) { touching = false; post('/release'); } });
 }
 $('power').addEventListener('click', async () => {
   await post('/power?down=1');

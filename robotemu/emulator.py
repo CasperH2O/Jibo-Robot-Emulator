@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import disk, initramfs, overrides
+from . import cloud, disk, initramfs, overrides
 from .paths import REPO, SYSTEM
 
 QEMU = SYSTEM / 'host/usr/bin/qemu-system-arm'
@@ -106,6 +106,14 @@ class Emulator:
     def argv(self, cpus=4, memory=2048):
         forwards = ''.join(f',hostfwd=tcp:127.0.0.1:{host_port(port)}-{GUEST_ADDRESS}:{port}'
                            for port in GUEST_PORTS)
+        if cloud.hosts(self.profile):
+            # The robot's cloud names resolve to this address (robotemu/cloud.py); QEMU hands
+            # connections to it, one helper process each, to the bridge's gateway.
+            relay = REPO / 'bridge/relay.py'
+            if ' ' in f'{sys.executable}{relay}' or ',' in f'{sys.executable}{relay}':
+                raise SystemExit('The cloud gateway needs a path to this repository without spaces or commas')
+            forwards += (f',guestfwd=tcp:{cloud.GATEWAY_ADDRESS}:443'
+                         f'-cmd:{sys.executable} {relay} {cloud.GATEWAY_PORT}')
         append = ('console=ttyAMA0,115200 root=/dev/mmcblk0p1 rw rootwait '
                   'vt.global_cursor_default=0 net.ifnames=0 vhw.shell=ttyAMA3 '
                   f'vhw.agent=1 vhw.timescale={self.timescale} ' + SOUND)
@@ -136,7 +144,9 @@ class Emulator:
                 '-device', 'virtserialport,chardev=agent,name=vhw.agent',
                 '-qmp', 'unix:qmp.sock,server=on,wait=off', '-rtc', 'base=utc', '-no-reboot']
 
-    def start(self):
+    def start(self, mode=None):
+        """Boot the robot. `mode` sets the robot's mode for this and later starts (the file
+        /var/jibo/mode.json); without it the robot keeps the mode it has."""
         if self.status():
             raise SystemExit('Already running')
         for needed in (QEMU, BOOT / 'zImage', self.dir / 'disk.img'):
@@ -150,8 +160,16 @@ class Emulator:
             if (self.run / name).exists():
                 (self.run / name).replace(self.run / (name + '.previous'))
         # This emulator's initramfs: our init plus the configuration overrides for its disk.
+        seeds = overrides.seeds(self.profile)
+        if mode:
+            seeds['/var/jibo/mode.json'] = (json.dumps({'mode': mode}) + '\n', 0o644)
         initramfs.build(overrides.build(self.profile, self.timescale),
-                        overrides.additions(self.profile), self.run / 'initramfs.cpio')
+                        overrides.additions(self.profile), seeds, self.run / 'initramfs.cpio')
+        gateway = cloud.gateway(self.profile, self.timescale)
+        (self.run / 'cloud.json').unlink(missing_ok=True)
+        if gateway:
+            (self.run / 'cloud.json').touch(mode=0o600)
+            (self.run / 'cloud.json').write_text(json.dumps(gateway) + '\n')
         argv = self.argv()
         env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.run), 'LANG': 'C', 'LD_LIBRARY_PATH': str(QEMU_LIBS)}
         with (self.run / 'qemu.log').open('ab') as log:
@@ -185,7 +203,9 @@ class Emulator:
         with (self.run / 'bridge.log').open('ab') as log:
             process = subprocess.Popen([sys.executable, '-m', 'bridge', str(self.run),
                                         '--port', str(BRIDGE_PORT), '--ram', str(self.ram),
-                                        '--timescale', str(self.timescale)], cwd=REPO,
+                                        '--timescale', str(self.timescale),
+                                        *([] if self.profile.get('screen', {}).get('forward_gl', True)
+                                          else ['--no-gl-forwarding'])], cwd=REPO,
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                        start_new_session=True)
         (self.run / 'bridge.pid').write_text(f'{process.pid}\n')

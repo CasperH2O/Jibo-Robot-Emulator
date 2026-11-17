@@ -24,7 +24,7 @@ adds a line here in the same commit.
 | GPIO lines 0–255 on `gpiochip0` | Lines 16–255 on `gpiochip16`; lines 0–15 belong to the machine's own controller. Lines remember what is written and are connected to nothing | The machine's controller sits at number 0 |
 | Hardware watchdog | The kernel's software watchdog | |
 | GPU, panel mounted on its side, vendor X driver with rotation | No GPU. A display controller without a display (`kernel/stubs/vhw-display.c`), 1280×720 upright, on the kernel's generic mode-setting interface; the robot's X server drives it with its generic driver | The vendor driver needs the vendor's hardware |
-| OpenGL on the GPU | The skill runtime draws with a software renderer (Mesa's off-screen library, built by `gl/build.sh`), many times slower. The vendor's GL extension is not loaded into the X server | No GPU |
+| OpenGL on the GPU | The skill runtime draws with a software renderer (Mesa's off-screen library, built by `gl/build.sh`), many times slower. The vendor's GL extension is not loaded into the X server. While a browser is showing the robot, the skill's WebGL is drawn in that browser instead; see Skill runtime below | No GPU |
 
 ## Emulated hardware
 
@@ -35,15 +35,26 @@ adds a line here in the same commit.
 | Temperature sensors, fan | Fixed values; the fan setting is remembered and does nothing | |
 | Inertial sensor | Reports a robot standing upright and still, following the body's pose; never a fall, a tilt or a turn of the whole robot | |
 | Microphone converter and speaker amplifier (sound cards `ADC`, `TLV320DAC3100`) | Loopback sound cards with the same card names. The bridge records the speaker card's other end and plays into the microphone card's other end, with the robot's own `arecord` and `aplay`. All six microphones hear the same sound; the two channels that carry the speaker's signal back for echo cancelling are silent. The two cards have no mixer controls at all, so the robot's volume set-up scripts report errors | No such hardware. A loopback card's own controls are left out (`aloop-without-controls.patch`) because the robot sets the real chips' controls by number, and the same numbers on a loopback card change how fast it runs |
-| Power key, touch screen | Input devices with the same names, numbers and event types, created by the guest agent; the touch screen reports 1280×720 screen coordinates | No such hardware; the ranges a real panel reports are to be confirmed on a robot |
+| Power key, touch screen | Input devices with the same names, numbers and event types, created by the guest agent; the touch screen reports 1280×720 screen coordinates. A finger that is down is reported again every 12 ms, one pixel to and fro | No such hardware. The robot's touch library passes a touch on only when more samples follow it, as a real panel sends; a single report at press and one at release never became a touch. The ranges and the rate a real panel reports are to be confirmed on a robot |
 | Cameras | None; perception runs with its frame player selected, which stays idle | Planned for P4 |
+
+## Skill runtime
+
+Unless the profile has `"screen": {"forward_gl": false}`.
+
+| Real robot | Virtual robot | Why |
+|---|---|---|
+| A skill's page runs only the skill's scripts | The bridge puts one script of ours (`web/gl-robot.js`) into every page the skill runtime loads, before the page's own scripts, through the runtime's own debugging port. No file is changed. The script wraps `getContext`, `requestAnimationFrame` and the functions of each WebGL context, and reports the skill's WebGL calls to the bridge | To draw the skill's 3D graphics with a real graphics processor: the one of the browser showing the robot |
+| WebGL draws on the robot's screen | Only while no browser is showing the robot. While one is, the calls that produce pixels (draw, clear) are carried out in that browser and left out in the robot: the robot's own screen (`/screen.png`) then shows the page without its 3D graphics, and the built-in page lays the two over each other, treating the robot's black as see-through. A skill that reads pixels back gets none. Everything else is still carried out in the robot as well, and its answers are what the skill sees (limits, extensions, shader results): those of the software renderer, not of your graphics processor | About 10 frames a second instead of one every few seconds. After a browser connects or leaves, the change takes until the robot has finished the frames it was drawing, up to a minute |
+| The debugging port takes one debugger | The bridge holds that place for as long as it runs, so a debugger of your own cannot attach to a skill's page | The script must be registered for each page the runtime loads |
+| A texture a skill drew into stays as drawn | A browser that connects later starts with that texture empty, until the skill draws into it again; everything else a context holds is rebuilt for it (`bridge/gl_state.py`) | The bridge keeps what a context holds, not every frame ever drawn |
 
 ## Boot
 
 | Real robot | Virtual robot | Why |
 |---|---|---|
 | The kernel mounts the root partition and runs `/sbin/init` | Our `vhw/init.c` runs first from an initramfs, mounts the same root partition, then runs the same `/sbin/init` | The place to prepare virtual hardware without touching the partitions |
-| No such thing | A root shell on the fourth serial port (`ttyAMA3`) and a guest agent on a virtio serial port, both started by `vhw/init.c` | Lets host tooling run commands and set sensor values in the guest. The robot's own login and SSH are untouched |
+| No such thing | A root shell on the fourth serial port (`ttyAMA3`) and a guest agent on a virtio serial port, both started by `vhw/init.c` | Lets host tooling run commands, set sensor values and reach services that listen only inside the robot. The robot's own login and SSH are untouched |
 | Sound cards named by their drivers | `vhw/init.c` renames the loopback cards to `ADC`, `TLV320DAC3100` and `Loopback` before the robot's init starts | The robot's software opens the cards by name |
 
 ## Configuration
@@ -70,12 +81,27 @@ entry mounted into it, plus the new files. The originals keep their paths and co
 These mounts, and those of the overridden files, appear in the robot's mount table
 (`/proc/mounts`), under `/dev/.vhw` and at the paths they cover.
 
+## Cloud
+
+Only when the profile maps cloud host names to servers (`cloud.hosts`), as the Phoenix profile
+does. Without that the robot is left alone and reaches whatever its names resolve to.
+
+| Real robot | Virtual robot | Why |
+|---|---|---|
+| The robot's cloud names (`api.jibo.io`, `api-socket.jibo.io`, `neo-hub.jibo.io` in the Phoenix image) resolve on the internet | The profile's names are in the robot's hosts file (`/var/etc/hosts`, part of its own state), pointing at 172.24.84.2. QEMU hands connections to that address, port 443, to a gateway in the bridge (`bridge/cloud.py`), which passes each on to the server the profile gives for its name | To use a server of your own, the way a robot owner repoints a robot |
+| The servers present certificates from public authorities | The gateway presents a certificate for those names from an authority made for this emulator (`data/robots/<profile>/cloud/`) | The robot's connections are TLS; a server of your own on loopback is plain HTTP |
+| The robot trusts the authorities in its trust files | That authority is appended to the trust files the profile lists (`cloud.trust`: the system bundle and the six copies of the cloud client's own file in the Phoenix image), mounted over the originals. The robot's `curl` without options reads a different store and does not trust the gateway | So the robot's own checks pass without being switched off |
+| Signed requests carry the time on the robot's clock | When the time scale is not 1, the gateway signs each signed request again with the robot's key and the host's time, after checking that it can reproduce the robot's own signature. Each request gets its own connection | The robot's clock runs slow on purpose; a server rejects a signature more than minutes away from its own time |
+| The robot's keys come from first-time setup with a phone | The keys the cloud issued for the robot's name are written to `/var/jibo/credentials.json` at each start, from a file you supply (`cloud.credentials`) | First-time setup needs Wi-Fi and a camera, which the emulator lacks |
+
 ## Partitions
 
 None. The six partitions hold exactly the bytes of the image or backup they came from, except
-`var` (p5), which is per-robot state and is seeded by the profile the way the factory and
-first-time setup would write it: the robot mode (`int-developer` in the Phoenix profile), and an identity (serial number, name and
-addresses that are recognisably made up, unless the profile supplies its own).
+`var` (p5), which is per-robot state. The profile seeds it the way the factory and first-time
+setup would write it: at disk build, the robot mode (`int-developer` in the Phoenix profile)
+and an identity (serial number, name and addresses that are recognisably made up, unless the
+profile supplies its own); at each start, the cloud's host names and keys above. These are
+written into `var` by `vhw/init.c`, not mounted over it, so the robot can change them as its own.
 
 ## Host
 
