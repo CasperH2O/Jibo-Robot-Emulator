@@ -9,9 +9,9 @@ screen and touch become stubs that connect to a browser page.
 **Status: early.** The robot's own init boots, all its native services start, its real motion
 stack drives emulated motor boards, and it speaks and hears its wake word through a page in
 your browser. Registered with a cloud of your choosing, its main skill shows Jibo's eye, which
-your browser draws from the skill's own WebGL calls (phases P0 to P3, the last two in part).
-It runs in slow motion, twice slower than real time, and a spoken question is not answered
-yet.
+your browser draws from the skill's own WebGL calls, and it answers a spoken question (phases
+P0 to P3 have passed). It runs in slow motion, twice slower than real time; getting to real
+time is the next goal ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
 
 This repository contains **no robot software**. You download a community OS image or bring a
 backup of your own robot; see [docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md). It also ships
@@ -66,6 +66,7 @@ Things to know:
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Diagram, hardware boundaries, disk layout |
 | [docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md) | What is fetched for you, what you supply, host requirements |
 | [docs/DEVIATIONS.md](docs/DEVIATIONS.md) | Every way the virtual robot differs from a real one |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Where the robot's time goes, what was tried, what could bring real time |
 | [docs/PROVENANCE.md](docs/PROVENANCE.md) | Where each fact about the robot can be checked |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | The clean-source rule, workflow, licences |
 
