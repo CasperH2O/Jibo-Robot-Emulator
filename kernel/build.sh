@@ -24,7 +24,8 @@ mkdir drivers/vhw
 cp "$HERE"/stubs/*.c "$HERE/stubs/Kconfig" "$HERE/stubs/Makefile" drivers/vhw/
 grep -q 'drivers/vhw/Kconfig' drivers/Kconfig ||
   sed -i 's|^endmenu$|source "drivers/vhw/Kconfig"\n\nendmenu|' drivers/Kconfig
-grep -q 'vhw/' drivers/Makefile || echo 'obj-$(CONFIG_VHW_BOARD) += vhw/' >> drivers/Makefile
+grep -q 'vhw/' drivers/Makefile || echo 'obj-y += vhw/' >> drivers/Makefile
+sed -i 's|^obj-$(CONFIG_VHW_BOARD) += vhw/$|obj-y += vhw/|' drivers/Makefile
 # Small changes to existing kernel files; each patch says why. Applied once.
 for change in "$HERE"/patches/*.patch; do
   if patch -p1 -N -s --dry-run < "$change" > /dev/null 2>&1; then

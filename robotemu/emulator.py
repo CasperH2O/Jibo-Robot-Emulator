@@ -11,6 +11,7 @@ import time
 import tty
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from . import disk, initramfs, overrides
 from .paths import REPO, SYSTEM
@@ -47,6 +48,7 @@ SOUND = 'snd-aloop.enable=1,1,1 snd-aloop.index=0,1,2 snd-dummy.index=3'
 class Emulator:
     def __init__(self, profile):
         self.profile = profile
+        self.ram = Path('/dev/shm') / f"robot-emu-{profile['name']}.ram"  # guest memory; in host RAM
         self.timescale = int(os.environ.get('ROBOTEMU_TIMESCALE') or profile.get('timescale', TIMESCALE))
         self.dir = disk.vm_dir(profile)
         self.run = self.dir / 'run'
@@ -80,11 +82,24 @@ class Emulator:
                         raise RuntimeError(reply['error'])
             return reply['return']
 
+    def pid(self):
+        """The pid of this emulator's QEMU process, if it is running."""
+        try:
+            pid = json.loads((self.run / 'launch.json').read_text())['pid']
+            with open(f'/proc/{pid}/cmdline', 'rb') as handle:
+                command = handle.read().split(b'\0')
+        except (OSError, ValueError, KeyError):
+            return None
+        return pid if command and command[0] == str(QEMU).encode() and b'-name' in command else None
+
     def status(self):
+        """'running' and the like while the emulator's process exists, else None."""
+        if not self.pid():
+            return None
         try:
             return self.qmp('query-status')['status']
-        except (OSError, ValueError):
-            return None
+        except (OSError, ValueError, RuntimeError):
+            return 'busy'  # the process is there but did not answer just now
 
     # -- lifecycle -------------------------------------------------------------------------
     def argv(self, cpus=4, memory=2048):
@@ -98,7 +113,11 @@ class Emulator:
             return ['-chardev', f'socket,id={name},path={name}.sock,server=on,wait=off,'
                                 f'logfile={name}.log,logappend=on', '-serial', f'chardev:{name}']
         return [str(QEMU), '-name', f"robot-emu-{self.profile['name']}",
-                '-M', 'vexpress-a15', '-cpu', 'cortex-a15', '-smp', str(cpus), '-m', str(memory),
+                # The guest's memory is a shared file, so the bridge can read the screen's
+                # picture from it (bridge/screen.py).
+                '-M', 'vexpress-a15,memory-backend=ram', '-cpu', 'cortex-a15', '-smp', str(cpus),
+                '-m', str(memory), '-object',
+                f'memory-backend-file,id=ram,size={memory}M,mem-path={self.ram},share=on',
                 '-kernel', str(BOOT / 'zImage'), '-dtb', str(BOOT / 'dts/vexpress-v2p-ca15-tc1.dtb'),
                 '-initrd', 'initramfs.cpio', '-append', append,
                 # The disk is a virtio device, named mmcblk0 by our kernel (kernel/patches).
@@ -130,7 +149,8 @@ class Emulator:
             if (self.run / name).exists():
                 (self.run / name).replace(self.run / (name + '.previous'))
         # This emulator's initramfs: our init plus the configuration overrides for its disk.
-        initramfs.build(overrides.build(self.profile, self.timescale), self.run / 'initramfs.cpio')
+        initramfs.build(overrides.build(self.profile, self.timescale),
+                        overrides.additions(self.profile), self.run / 'initramfs.cpio')
         argv = self.argv()
         env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.run), 'LANG': 'C', 'LD_LIBRARY_PATH': str(QEMU_LIBS)}
         with (self.run / 'qemu.log').open('ab') as log:
@@ -138,10 +158,10 @@ class Emulator:
                                        stdout=log, stderr=log, start_new_session=True)
         (self.run / 'launch.json').write_text(json.dumps(
             {'argv': argv, 'pid': process.pid, 'started': time.time()}, indent=2) + '\n')
-        for _ in range(50):
+        for _ in range(100):
             if process.poll() is not None:
                 raise SystemExit(f'QEMU exited with {process.returncode}; see {self.run}/qemu.log')
-            if self.status():
+            if self.status() == 'running':
                 self.start_bridge()
                 return process.pid
             time.sleep(0.1)
@@ -163,7 +183,7 @@ class Emulator:
         disk.body_model(self.profile)
         with (self.run / 'bridge.log').open('ab') as log:
             process = subprocess.Popen([sys.executable, '-m', 'bridge', str(self.run),
-                                        '--port', str(BRIDGE_PORT),
+                                        '--port', str(BRIDGE_PORT), '--ram', str(self.ram),
                                         '--timescale', str(self.timescale)], cwd=REPO,
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                        start_new_session=True)
@@ -175,33 +195,48 @@ class Emulator:
         if pid:
             os.kill(pid, signal.SIGTERM)
         (self.run / 'bridge.pid').unlink(missing_ok=True)
+        self._release_memory()
 
-    def stop(self, timeout=300):
+    def stop(self, timeout=None):
         """Ask the robot's init to shut down; cut the power if it does not finish in time.
 
-        The robot's own stop scripts wait for the system manager, which can take minutes."""
-        if not self.status():
+        The robot's stop scripts wait for the system manager, which stops its services one by
+        one. That takes a couple of minutes on the robot's own clock."""
+        if not self.pid():
             self.stop_bridge()
             return 'not running'
+        if timeout is None:
+            timeout = 180 * self.timescale
         try:
-            self.execute('/sbin/poweroff', timeout=5)
+            self.execute('/sbin/poweroff', timeout=20)
         except (OSError, TimeoutError, RuntimeError, ValueError):
             pass
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if not self.status():
+            if not self.pid():
                 self.stop_bridge()
                 return 'shut down'
             time.sleep(0.5)
         return self.kill()
 
     def kill(self):
+        pid = self.pid()
         try:
             self.qmp('quit')
         except (OSError, ValueError, RuntimeError):
             pass
+        for _ in range(50):
+            if not self.pid():
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, signal.SIGKILL)
         self.stop_bridge()
         return 'powered off'
+
+    def _release_memory(self):
+        if not self.status():
+            self.ram.unlink(missing_ok=True)
 
     # -- shell -----------------------------------------------------------------------------
     def execute(self, command, timeout=120):

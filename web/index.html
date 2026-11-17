@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtual robot</title>
+<style>
+  :root {
+    --page: #f4f5f7; --panel: #ffffff; --ink: #1c2330; --quiet: #5b6676; --line: #d9dee6;
+    --accent: #0b6bcb; --good: #1a7f4b; --warn: #a15c00; --screen-edge: #10141b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #12151b; --panel: #1b2029; --ink: #e8ecf2; --quiet: #9aa5b5; --line: #2c3442;
+            --accent: #6db3ff; --good: #5fd39a; --warn: #f0b35a; --screen-edge: #05070a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 16px; display: grid; gap: 16px;
+         grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); }
+  @media (max-width: 820px) { main { grid-template-columns: minmax(0, 1fr); } }
+  header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--quiet); margin: 0 0 8px; }
+  .note { color: var(--quiet); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  #screen-wrap { position: relative; background: var(--screen-edge); border-radius: 8px; overflow: hidden;
+                 aspect-ratio: 16 / 9; display: grid; place-items: center; }
+  #screen { width: 100%; height: 100%; object-fit: contain; display: block; cursor: pointer;
+            touch-action: none; user-select: none; -webkit-user-drag: none; }
+  #screen-off { position: absolute; color: #8b96a8; text-align: center; padding: 12px; }
+  .ring { height: 14px; border-radius: 7px; margin-top: 10px; border: 1px solid var(--line);
+          background: #000; transition: background .2s, box-shadow .2s; }
+  .dials { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+  .dial svg { width: 100%; max-width: 120px; height: auto; }
+  .dial .value { font-variant-numeric: tabular-nums; }
+  .dial .name { color: var(--quiet); font-size: 13px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+  dt { color: var(--quiet); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  button { font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--ink); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:active { background: var(--line); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .stack { display: grid; gap: 16px; align-content: start; }
+  .state-good { color: var(--good); } .state-warn { color: var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Virtual robot</h1>
+    <span class="note" id="headline">connecting…</span>
+  </header>
+
+  <section>
+    <h2>Screen</h2>
+    <div id="screen-wrap">
+      <img id="screen" alt="The robot's screen" draggable="false" hidden>
+      <div id="screen-off">Nothing is displayed yet.</div>
+    </div>
+    <div class="ring" id="ring" title="Light ring"></div>
+    <p class="note">Click or drag on the screen to touch it. The robot runs in slow motion: its clock is
+      <span id="scale">several</span> times slower than yours.</p>
+  </section>
+
+  <div class="stack">
+    <section>
+      <h2>Body</h2>
+      <div class="dials" id="dials"></div>
+    </section>
+    <section>
+      <h2>Sound</h2>
+      <div class="row">
+        <button id="sound">Turn sound on</button>
+        <button id="talk" disabled>Hold to talk</button>
+      </div>
+      <p class="note" id="sound-note">The robot's voice is collected while it speaks and played when it
+        pauses, at normal speed. What you say is passed on to it after you let go.</p>
+    </section>
+    <section>
+      <h2>Controls</h2>
+      <div class="row">
+        <button id="power">Press power button</button>
+      </div>
+    </section>
+    <section>
+      <h2>Status</h2>
+      <dl>
+        <dt>Bridge</dt><dd id="s-bridge">–</dd>
+        <dt>Guest agent</dt><dd id="s-agent">–</dd>
+        <dt>Motor boards</dt><dd id="s-boards">–</dd>
+        <dt>Screen</dt><dd id="s-screen">–</dd>
+      </dl>
+    </section>
+  </div>
+</main>
+<script>
+'use strict';
+const AXES = [['neck', 'Head'], ['torso', 'Torso'], ['pelvis', 'Base']];
+const $ = id => document.getElementById(id);
+
+// One dial per axis: a circle with a pointer.
+$('dials').innerHTML = AXES.map(([key, label]) => `
+  <div class="dial">
+    <svg viewBox="-50 -50 100 100" role="img" aria-label="${label} angle">
+      <circle r="44" fill="none" stroke="var(--line)" stroke-width="4"/>
+      <line id="needle-${key}" x1="0" y1="0" x2="0" y2="-38" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"/>
+      <circle r="5" fill="var(--ink)"/>
+    </svg>
+    <div class="value" id="angle-${key}">–</div>
+    <div class="name">${label}</div>
+  </div>`).join('');
+
+let lastChecksum = null;
+
+async function getJSON(path) {
+  const reply = await fetch(path, {cache: 'no-store'});
+  if (!reply.ok) throw new Error(path + ' ' + reply.status);
+  return reply.json();
+}
+
+function post(path) {
+  return fetch(path, {method: 'POST'}).catch(() => {});
+}
+
+async function refreshState() {
+  try {
+    const state = await getJSON('/state');
+    $('headline').textContent = 'connected';
+    $('s-bridge').textContent = 'running';
+    $('s-bridge').className = 'state-good';
+    $('s-agent').textContent = state.agent ? 'connected' : 'not connected';
+    $('s-agent').className = state.agent ? 'state-good' : 'state-warn';
+    $('scale').textContent = state.timescale;
+    const boards = Object.values(state.boards);
+    const indexed = boards.filter(board => board.indexed).length;
+    $('s-boards').textContent = boards.every(board => board.streaming)
+      ? `${indexed} of ${boards.length} indexed` : 'not polled yet';
+    for (const [key] of AXES) {
+      const angle = state.joints ? state.joints[key] : null;
+      if (angle === null || angle === undefined) continue;
+      $('needle-' + key).setAttribute('transform', `rotate(${(-angle * 180 / Math.PI).toFixed(1)})`);
+      $('angle-' + key).textContent = (angle * 180 / Math.PI).toFixed(0) + '°';
+    }
+    const [red, green, blue] = state.boards.pelvis.led.map(value => Math.round(255 * Math.sqrt(value)));
+    $('ring').style.background = `rgb(${red}, ${green}, ${blue})`;
+    $('ring').style.boxShadow = red + green + blue > 30 ? `0 0 18px rgb(${red}, ${green}, ${blue})` : 'none';
+  } catch (error) {
+    $('headline').textContent = 'the bridge is not answering';
+    $('s-bridge').textContent = 'not answering';
+    $('s-bridge').className = 'state-warn';
+  }
+}
+
+async function refreshScreen() {
+  try {
+    const screen = await getJSON('/screen');
+    $('s-screen').textContent = `${screen.width} × ${screen.height}`;
+    $('screen-off').hidden = true;
+    $('screen').hidden = false;
+    if (screen.checksum !== lastChecksum) {
+      lastChecksum = screen.checksum;
+      $('screen').src = '/screen.png?' + screen.checksum;
+    }
+  } catch (error) {
+    $('s-screen').textContent = 'off';
+    $('screen-off').hidden = false;
+    $('screen').hidden = true;
+    lastChecksum = null;
+  }
+}
+
+// Touch: pointer position on the picture, in the robot's 1280 × 720 screen coordinates.
+function screenPoint(event) {
+  const box = $('screen').getBoundingClientRect();
+  const scale = Math.min(box.width / 1280, box.height / 720);
+  const left = box.left + (box.width - 1280 * scale) / 2, top = box.top + (box.height - 720 * scale) / 2;
+  const x = Math.round((event.clientX - left) / scale), y = Math.round((event.clientY - top) / scale);
+  return x >= 0 && x < 1280 && y >= 0 && y < 720 ? [x, y] : null;
+}
+let touching = false, lastSent = 0;
+$('screen').addEventListener('pointerdown', event => {
+  const point = screenPoint(event);
+  if (!point) return;
+  touching = true;
+  $('screen').setPointerCapture(event.pointerId);
+  post(`/touch?x=${point[0]}&y=${point[1]}`);
+});
+$('screen').addEventListener('pointermove', event => {
+  const point = screenPoint(event);
+  if (!touching || !point || performance.now() - lastSent < 50) return;
+  lastSent = performance.now();
+  post(`/touch?x=${point[0]}&y=${point[1]}`);
+});
+for (const kind of ['pointerup', 'pointercancel']) {
+  $('screen').addEventListener(kind, () => { if (touching) { touching = false; post('/release'); } });
+}
+$('power').addEventListener('click', async () => {
+  await post('/power?down=1');
+  setTimeout(() => post('/power?down=0'), 400);
+});
+
+// Sound. The robot's speaker arrives as 48 kHz stereo 16-bit, at the robot's (slowed) pace.
+// Each stretch of sound is collected until the robot has been quiet for a moment, then played.
+const RATE = 48000, QUIET = 300, PAUSE = 0.35 * RATE;
+let audio = null, position = -1, phrase = [], quietRun = 0, playAt = 0;
+
+function playPhrase() {
+  const length = phrase.reduce((sum, part) => sum + part.length, 0) / 2;
+  if (length > 0.1 * RATE) {
+    const buffer = audio.createBuffer(2, length, RATE);
+    let at = 0;
+    for (const part of phrase) {
+      for (let i = 0; i < part.length; i += 2, at++) {
+        buffer.getChannelData(0)[at] = part[i] / 32768;
+        buffer.getChannelData(1)[at] = part[i + 1] / 32768;
+      }
+    }
+    const source = audio.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audio.destination);
+    playAt = Math.max(playAt, audio.currentTime + 0.05);
+    source.start(playAt);
+    playAt += buffer.duration;
+  }
+  phrase = [];
+}
+
+async function refreshSpeaker() {
+  if (!audio) return;
+  try {
+    const reply = await fetch('/speaker?from=' + position, {cache: 'no-store'});
+    const samples = new Int16Array(await reply.arrayBuffer());
+    position = Number(reply.headers.get('X-Position')) + samples.byteLength;
+    if (!samples.length) return;
+    let loud = false;
+    for (let i = 0; i < samples.length; i += 16) if (Math.abs(samples[i]) > QUIET) { loud = true; break; }
+    if (loud) { phrase.push(samples); quietRun = 0; }
+    else if (phrase.length) {
+      quietRun += samples.length / 2;
+      if (quietRun >= PAUSE) playPhrase(); else phrase.push(samples);
+    }
+  } catch (error) { /* the bridge is away; the state line says so */ }
+}
+
+// Microphone: recorded while the button is held, then sent as 16 kHz mono 16-bit.
+let microphone = null, recorder = null, recorded = [];
+async function startTalking() {
+  if (!audio || recorder) return;
+  try {
+    microphone = microphone || await navigator.mediaDevices.getUserMedia({audio: true});
+  } catch (error) {
+    $('sound-note').textContent = 'The browser did not give access to a microphone.';
+    return;
+  }
+  recorded = [];
+  const source = audio.createMediaStreamSource(microphone);
+  recorder = audio.createScriptProcessor(4096, 1, 1);
+  recorder.onaudioprocess = event => recorded.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+  source.connect(recorder);
+  recorder.connect(audio.destination);
+  recorder.source = source;
+}
+function stopTalking() {
+  if (!recorder) return;
+  recorder.source.disconnect(); recorder.disconnect();
+  recorder = null;
+  const input = new Float32Array(recorded.reduce((sum, part) => sum + part.length, 0));
+  recorded.reduce((at, part) => (input.set(part, at), at + part.length), 0);
+  const step = audio.sampleRate / 16000, output = new Int16Array(Math.floor(input.length / step));
+  for (let i = 0; i < output.length; i++) {
+    output[i] = Math.max(-32768, Math.min(32767, Math.round(input[Math.floor(i * step)] * 32767)));
+  }
+  if (output.length > 1600) fetch('/mic', {method: 'POST', body: output.buffer}).catch(() => {});
+}
+$('sound').addEventListener('click', () => {
+  audio = audio || new AudioContext();
+  audio.resume();
+  $('sound').textContent = 'Sound is on';
+  $('talk').disabled = false;
+});
+$('talk').addEventListener('pointerdown', startTalking);
+for (const kind of ['pointerup', 'pointerleave', 'pointercancel']) $('talk').addEventListener(kind, stopTalking);
+
+refreshState(); refreshScreen();
+setInterval(refreshSpeaker, 400);
+setInterval(refreshState, 250);
+setInterval(refreshScreen, 500);
+</script>
+</body>
+</html>

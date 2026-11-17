@@ -5,7 +5,8 @@
     scripts/setup --check   report what is present, change nothing
 
 Kinds in the lock file: deb (QEMU, make and their libraries, unpacked with dpkg-deb), kernel
-(Linux source), compiler (ARM cross GCC), zig (C compiler for the kernel's host-side tools).
+(Linux source), compiler (ARM cross GCC), zig (C compiler for the kernel's host-side tools),
+gl-source (sources for gl/build.sh, which unpacks them itself).
 """
 import argparse
 import json
@@ -22,7 +23,7 @@ from robotemu.paths import DOWNLOADS, PROFILES, REPO, SYSTEM  # noqa: E402
 
 UNPACKED = {'kernel': 'linux-3.10.104', 'compiler': 'gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabihf',
             'zig': 'zig-x86_64-linux-0.15.2'}
-HOST_TOOLS = ('curl', 'dpkg-deb', 'debugfs', 'e2fsck', 'sgdisk')
+HOST_TOOLS = ('curl', 'dpkg-deb', 'patch', 'debugfs', 'e2fsck', 'sgdisk')
 
 
 def check(lock):
@@ -55,7 +56,7 @@ def main():
         path = fetch(entry['name'], entry['url'], entry['sha256'])
         if entry['kind'] == 'deb':
             subprocess.run(['dpkg-deb', '-x', str(path), str(SYSTEM / 'host')], check=True)
-        elif not (SYSTEM / UNPACKED[entry['kind']]).exists():
+        elif entry['kind'] in UNPACKED and not (SYSTEM / UNPACKED[entry['kind']]).exists():
             with tarfile.open(path) as archive:
                 archive.extractall(SYSTEM, filter='data')
         print('verified', entry['name'], flush=True)

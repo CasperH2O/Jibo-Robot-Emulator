@@ -58,6 +58,19 @@ by feeding the robot's unmodified software an input and reading its own output.
 |---|---|
 | The sensor's orientation as a function of the three joint angles: a chain of rotations about tilted axes | Experiment: fitted to the body service's own `/imu` output at eight poses, to within 0.0002. The tilt angles and axis offsets themselves are read at run time from the image's `jibo-kinematic-model.json` and `jibo-body-service.json`; they are not in this repository |
 
+## Screen and skill runtime
+
+| Fact | Used by | Source |
+|---|---|---|
+| The X server has a generic `modesetting` driver besides the vendor's; its configuration names the vendor driver, loads the vendor GLX extension and rotates the panel | `kernel/stubs/vhw-display.c`, `robotemu/overrides.py` | Image: `/usr/lib/xorg/modules/drivers`, `/etc/X11/xorg.conf`. Robot: X log |
+| The X server's touch driver crashes when `/dev/input/event1` is missing | `vhw/init.c` | Experiment |
+| Input devices `as3722-input` (power key) and `synaptics_dsx` (touch, multi-touch slots, `BTN_TOUCH`) | `vhw/init.c` | Robot: `/proc/bus/input/devices`. The panel's coordinate ranges: **to confirm on a robot** |
+| Electron 1.4.3 accepts `--use-gl=osmesa` and then loads `libosmesa.so` from its own directory | `gl/build.sh`, `robotemu/overrides.py` | Experiment: Electron's own error message names the path |
+| The skill runtime reads the registry address and the skill's page from fixed argument positions | `robotemu/overrides.py` (the wrapper appends its switch) | Experiment |
+| The skill runtime is started by the system manager with the executable and arguments in its configuration; skills are started by name through `/skill/launch` | `robotemu/overrides.py` | Image: `jibo-system-manager.json`, the system manager's own web console |
+| The skill started in each mode (`@be/be` in `normal`, `oobe-config` in `oobe`, none in the developer modes) | profiles | Image: `/usr/local/etc/jibo-ssm/jibo-ssm-<mode>.json` |
+| The main skill waits for the secure-transfer service's `hasBackupData`, which needs the robot's loop from its cloud | `profiles/be.json` | Experiment. Image: `@be/be/index.js`, `jibo-sts/service/SecureTransferService.js` |
+
 ## Services
 
 | Fact | Used by | Source |
@@ -67,3 +80,12 @@ by feeding the robot's unmodified software an input and reading its own output.
 | The face identifier `deepid` needs the graphics processor; `resnetfaceid` does not | `robotemu/overrides.py` | Experiment: the identity service stops with a CUDA error, and starts with the other identifier |
 | Perception starts without cameras when `CaptureSubsystem.player` is true | `robotemu/overrides.py` | Experiment. Image: the key is in `jibo-lps-service.json` |
 | The system manager waits `startup_timeout` for each service before starting the next | `robotemu/overrides.py` | Experiment. Image: `jibo-system-manager.json` |
+
+## Sound
+
+| Fact | Used by | Source |
+|---|---|---|
+| The audio service captures 8 channels at 16 kHz from `hw:ADC` and plays 2 channels at 48 kHz to `hw:TLV320DAC3100`; channels 0 to 5 are the microphones | `bridge/audio.py` | Robot: `/proc/asound`. Image: `jibo-audio-service.json`. Experiment: sound played to all six microphone channels is recognised |
+| The image has `arecord` and `aplay` | `bridge/audio.py` | Image: `/usr/bin` |
+| The speech service takes `POST /tts_speak` with `prompt`, `locale`, `voice` and `mode` on port 8089 | `smoke/p3-body.py` | Image: strings in `libJiboTTSService.so`. Experiment |
+| A recognised wake word is logged by the audio service as a detection of type `hotphrase` | `smoke/p3-body.py` | Experiment |

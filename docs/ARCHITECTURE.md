@@ -73,10 +73,11 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Inertial sensor (SPI) | `/dev/spidev1.0` | `kernel/stubs/vhw-board.c` models the chip's registers; the bridge sets its reading from the body's pose (`bridge/imu.py`) through the guest agent | Later: tilt, pick-up | Works (P1): upright and still |
 | Temperatures, fan, backlight, GPIO | The robot's own sysfs paths | `kernel/stubs/vhw-board.c`: fixed values, remembered settings | Backlight sets screen brightness | Works (P1) |
 | Watchdog | `/dev/watchdog` | The kernel's software watchdog | none | Works (P1) |
-| Microphone array | Sound card `ADC` | Loopback card with the real card's name; the guest agent will pump audio to the host | Microphone | Card present (P1); sound P3 |
-| Speaker | Sound card `TLV320DAC3100` | The same, reversed | Web Audio | Card present (P1); sound P3 |
-| Screen + GPU | The generic mode-setting interface, 1280×720 | `kernel/stubs/vhw-display.c`; the host reads the picture from guest memory | The real picture on the head | P2 |
-| Touchscreen, power button | `/dev/input/event1`, `event0` through uinput | Guest agent injects events | Clicks on the face; a button | P2 |
+| Microphone array | Sound card `ADC` | Loopback card with the real card's name; the bridge plays sound into its other end with the robot's `aplay` (`bridge/audio.py`) | Hold-to-talk | Works (P3): the robot recognises its wake word in sound sent this way |
+| Speaker | Sound card `TLV320DAC3100` | The same, reversed, with the robot's `arecord` | Played when the robot pauses | Works (P3): the robot's voice is intelligible |
+| Screen | The generic mode-setting interface, 1280×720 | `kernel/stubs/vhw-display.c`; the host reads the picture from guest memory (`bridge/screen.py`) | The real picture | Works (P2) |
+| GPU (OpenGL) | `libosmesa.so` next to the skill runtime | Mesa's software renderer, built by `gl/build.sh` | Planned: draw the skill's WebGL in the browser instead | Works (P2), about 1 frame per robot-second |
+| Touchscreen, power button | `/dev/input/event1`, `event0` through uinput | Guest agent injects events | Clicks on the picture; a button | Partly (P2): events arrive, but as relative pointer movement |
 | 2 cameras + GPU image pipeline | A capture library replacing the GPU one | Frame feed carried into the guest | Webcam | P4; until then perception runs without cameras |
 | Wi-Fi | `eth0` on QEMU's user network | none | none | Works (P0) |
 | Bootloader, A/B slots | Direct kernel boot | Launcher picks the root partition per boot | none | P6 |
@@ -87,9 +88,11 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Piece | Where | What it does |
 |---|---|---|
 | Launcher | `robotemu/`, `scripts/` | Fetches and unpacks an image, builds the disk, starts and stops QEMU and the bridge |
-| Kernel | `kernel/` | Upstream 3.10.104 configuration, two stand-in drivers (`stubs/`), three small patches (`patches/`) |
-| Init and guest agent | `vhw/init.c` | Runs before the robot's init: names devices, mounts configuration overrides, serves a root shell, and carries out the bridge's requests inside the robot |
-| Configuration overrides | `robotemu/overrides.py` | The few settings an emulator must change, computed from the emulator's disk at each start |
+| Kernel | `kernel/` | Upstream 3.10.104 configuration, three stand-in drivers (`stubs/`), three small patches (`patches/`) |
+| Software OpenGL | `gl/` | Builds Mesa's off-screen renderer for the skill runtime |
+| Built-in page | `web/` | The robot's screen and body in a browser, served by the bridge |
+| Init and guest agent | `vhw/init.c` | Runs before the robot's init: names devices, mounts configuration overrides and added files, creates the input devices, serves a root shell, and carries out the bridge's requests inside the robot |
+| Configuration overrides | `robotemu/overrides.py` | The few settings an emulator must change and the files it must add, computed from the emulator's disk at each start |
 | Bridge | `bridge/` | On the host: emulated motor boards, the inertial sensor's reading, command execution in the guest; later sound, screen, touch and the browser's API |
 | Gate checks | `smoke/` | One scripted check per phase |
 
@@ -110,17 +113,41 @@ Lines over a virtio serial port (`agent.sock` on the host side), spoken by `vhw/
 | to the robot | `accel X Y Z` | What the inertial sensor measures, in milli-g |
 | to the robot | `gyro X Y Z` | And in milli-degrees per second |
 | to the robot | `run ID COMMAND` | Run a shell command as root |
+| to the robot | `pipe ID COMMAND` | The same, with an input the host can write to |
+| to the robot | `feed ID HEX` | Input for command ID, hex-encoded |
+| to the robot | `shut ID` | End of input for command ID |
+| to the robot | `touch X Y` | A finger touches the screen at this point, or moves there |
+| to the robot | `release` | The finger lifts |
+| to the robot | `power 1` / `power 0` | The power key goes down / up |
 | from the robot | `out ID HEX` | Output of command ID, hex-encoded |
 | from the robot | `end ID STATUS` | Command ID finished with this exit status |
 
-### Bridge HTTP interface
+### Virtual hardware API
 
-For tooling, on `127.0.0.1:8290`. The browser's interface (P3) will be documented here too.
+The bridge's HTTP interface on `127.0.0.1:8290` is the one interface between the virtual
+robot's hardware and the outside: the built-in page uses nothing else, and another client
+(a richer 3D body, a test) can use the same requests. It is plain HTTP with polling; nothing
+needs a library.
 
 | Request | Answer |
 |---|---|
-| `GET /state` | The emulated boards: position in turns, velocity, mode, flags, LED colour, packet counts |
-| `POST /exec?timeout=S` with a command as body | `{"status": exit status, "output": text}` from the guest |
+| `GET /` | The built-in page (`web/index.html`): screen, light ring, joint angles, touch, power button, sound |
+| `GET /state` | JSON: `joints` (neck, torso, pelvis angles in radians, as the robot's body service reports them), `boards` (per board: position in turns, velocity, mode, flags, `led` as red, green, blue from 0 to 1, packet counts), `screen` size, `agent`, `timescale` |
+| `GET /screen.png` | The robot's screen now, 1280 × 720 |
+| `GET /screen` | JSON: its size, the share of it that is lit, a checksum that changes when the picture does |
+| `GET /screen/pixel?x=&y=` | JSON: the colour of one point |
+| `GET /screen/rate?seconds=N` | JSON: how often the picture changes, measured over N seconds |
+| `POST /touch?x=&y=` | A finger touches the screen at that pixel, or moves there |
+| `POST /release` | The finger lifts |
+| `POST /power?down=1` | The power key goes down (1) or up (0) |
+| `GET /speaker?from=N` | What the robot's speaker played from byte position N on: 48 kHz, 2 channels, 16-bit little-endian. The header `X-Position` gives the position of the first byte returned; ask next for that plus the length. `from=-1` starts at "now" |
+| `POST /mic` | The body is sound for the robot's microphones: 16 kHz, 1 channel, 16-bit little-endian. It is played to all six microphones |
+| `POST /exec?timeout=S` | For tooling: runs the body as a shell command in the guest as root; JSON `status` and `output` |
+
+Sound follows the robot's clock. With the time scale at 4, a sentence the robot speaks for
+two seconds arrives over eight; the built-in page collects it until the robot pauses and
+then plays it at normal speed. Sound sent to the microphones is taken in at the robot's pace
+as well, so a client sends a whole utterance and the bridge feeds it.
 
 ## Disk
 
@@ -135,8 +162,3 @@ A raw image with a GPT partition table, attached as a virtio disk that our kerne
 | p4 | services | `/usr/local` | read-only |
 | p5 | var | `/var` | per-robot state |
 | p6 | skills | `/opt` | skills, photos, home directories |
-
-## Virtual hardware API
-
-Not designed yet (P3). It will be the single interface between the bridge and any browser
-client, documented here.

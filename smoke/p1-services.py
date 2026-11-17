@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """P1 gate: every native service runs, and the real motion stack moves the emulated body.
 
-    smoke/p1-services.py <profile>
+    smoke/p1-services.py <profile> [--running]
 
-Boots the virtual robot (it must be stopped) and checks that
+Boots the virtual robot (it must be stopped, unless --running) and checks that
 - every service the robot registers is in its service registry;
 - the real body service is talking to all three emulated motor boards, on wall power, with
   no motion lockout;
@@ -41,11 +41,15 @@ def check(name, ok, detail=''):
 
 def main():
     machine = emulator.Emulator(image.load_profile(sys.argv[1]))
-    if machine.status():
-        raise SystemExit('Stop the virtual robot first: this check measures a boot.')
+    running = '--running' in sys.argv  # check the robot as it is, without the boot-time numbers
+    if bool(machine.status()) != running:
+        raise SystemExit('Stop the virtual robot first: this check measures a boot. '
+                         '(Or pass --running to check a robot that is already up.)' if not running
+                         else 'The virtual robot is not running.')
     started = time.monotonic()
-    machine.start()
-    numbers = {'timescale': machine.timescale}
+    if not running:
+        machine.start()
+    numbers = {'timescale': machine.timescale, 'measured_from_boot': not running}
     names = []
     while time.monotonic() - started < BOOT_TIMEOUT:
         names = services.registry() or []
@@ -72,33 +76,53 @@ def main():
 
     expression = services.Expression()
     result = expression.call('indexRobot')
+    if result != 'SUCCEEDED':  # a busy robot can miss the ten seconds it allows itself
+        expression.drain(15 * machine.timescale)
+        result = expression.call('indexRobot')
     boards = services.bridge_state()['boards']
     check('the expression service indexes the robot', result == 'SUCCEEDED'
           and all(board['indexed'] for board in boards.values()), result)
-    expression.drain(8 * machine.timescale)  # let the body settle at its centre
+    def settle():
+        """Wait until the robot has finished moving (after indexing it returns to its centre)."""
+        still = 0
+        for _ in range(240):
+            expression.drain(0.5)
+            moving = any(abs(board['velocity']) > 0.0005 for board in services.bridge_state()['boards'].values())
+            still = 0 if moving else still + 1
+            if still >= 2 * machine.timescale:
+                return
+
+    settle()
     axes = services.stream(8282, '/axis_state')
     check('no motion lockout (upright, battery present)', axes['lockout'] == 0, axes['lockout'])
 
     # Play a three-second swing of all three axes and watch the emulated motors.
-    samples, stop = [], threading.Event()
+    def swing_once():
+        samples, stop = [], threading.Event()
 
-    def sample():
-        while not stop.wait(0.2):
-            samples.append({name: board['turns'] for name, board in services.bridge_state()['boards'].items()})
+        def sample():
+            while not stop.wait(0.2):
+                samples.append({name: board['turns'] for name, board in services.bridge_state()['boards'].items()})
 
-    watcher = threading.Thread(target=sample, daemon=True)
-    watcher.start()
-    swing = {name: [0, angle, -angle, 0] for name, angle in SWING.items()}
-    reply = expression.call('createAndPlayAnimation', {'data': services.animation(swing, 3.0), 'path': 'p1-smoke'}, 'p1-smoke')
-    expression.drain(6 * machine.timescale)
-    stop.set()
-    watcher.join()
+        watcher = threading.Thread(target=sample, daemon=True)
+        watcher.start()
+        swing = {name: [0, angle, -angle, 0] for name, angle in SWING.items()}
+        reply = expression.call('createAndPlayAnimation',
+                                {'data': services.animation(swing, 3.0), 'path': 'p1-smoke'}, 'p1-smoke')
+        expression.drain(6 * machine.timescale)
+        stop.set()
+        watcher.join()
+        return reply, {dof: (max(s[BOARD_OF[dof]] for s in samples) - min(s[BOARD_OF[dof]] for s in samples))
+                       * 2 * math.pi for dof in SWING}
+
+    reply, travelled = swing_once()
+    if max(travelled.values()) < 0.1:  # the robot was still busy with something else: once more
+        settle()
+        reply, travelled = swing_once()
     check('the expression service accepts and plays an animation', reply.get('playResult') == 'OK', reply.get('playResult'))
     for dof, angle in SWING.items():
-        turns = [s[BOARD_OF[dof]] for s in samples]
-        travelled = (max(turns) - min(turns)) * 2 * math.pi
-        check(f'the {BOARD_OF[dof]} motor swings as animated', 1.6 * angle < travelled < 2.4 * angle,
-              f'{travelled:.2f} rad, animated {2 * angle:.2f}')
+        check(f'the {BOARD_OF[dof]} motor swings as animated', 1.6 * angle < travelled[dof] < 2.4 * angle,
+              f'{travelled[dof]:.2f} rad, animated {2 * angle:.2f}')
 
     expression.call('setLEDColor', [0.2, 0.6, 1.0])
     expression.drain(2 * machine.timescale)

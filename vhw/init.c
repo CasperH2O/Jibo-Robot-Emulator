@@ -13,7 +13,11 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <linux/input.h>
+#include <linux/uinput.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -26,6 +30,11 @@
 #include <unistd.h>
 
 #define NEWROOT "/newroot"
+/* The touch screen's coordinate space. */
+#define TOUCH_WIDTH 1280
+#define TOUCH_HEIGHT 720
+/* At most this many configuration overrides, and as many added files. */
+#define OVERRIDES 16
 
 /* Messages go to the console, next to the kernel's own. */
 static void say(const char *format, ...)
@@ -143,6 +152,101 @@ static void put(const char *path, const char *text)
 	close(fd);
 }
 
+/* ---- input devices -----------------------------------------------------------------------
+ * The robot has two: its power key (event0) and its touch screen (event1). The guest agent
+ * creates them through uinput, in that order and before anything else can take the numbers,
+ * with the names and event types of the real ones.
+ */
+static int power_key = -1, touch_screen = -1;
+
+static void input_event_write(int fd, int type, int code, int value)
+{
+	struct input_event event;
+
+	memset(&event, 0, sizeof event);
+	event.type = type;
+	event.code = code;
+	event.value = value;
+	if (fd >= 0 && write(fd, &event, sizeof event) < 0)
+		say("input: %s", strerror(errno));
+}
+
+static int input_create(const char *name, const int *keys, const int *axes, const int *ranges,
+			int direct)
+{
+	struct uinput_user_dev device;
+	int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK), i;
+
+	if (fd < 0) {
+		say("input %s: /dev/uinput: %s", name, strerror(errno));
+		return -1;
+	}
+	memset(&device, 0, sizeof device);
+	snprintf(device.name, sizeof device.name, "%s", name);
+	ioctl(fd, UI_SET_EVBIT, EV_SYN);
+	ioctl(fd, UI_SET_EVBIT, EV_KEY);
+	for (i = 0; keys[i] >= 0; i++)
+		ioctl(fd, UI_SET_KEYBIT, keys[i]);
+	if (axes) {
+		ioctl(fd, UI_SET_EVBIT, EV_ABS);
+		for (i = 0; axes[i] >= 0; i++) {
+			ioctl(fd, UI_SET_ABSBIT, axes[i]);
+			device.absmax[axes[i]] = ranges[i];
+		}
+	}
+	if (direct)
+		ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT);
+	if (write(fd, &device, sizeof device) != sizeof device || ioctl(fd, UI_DEV_CREATE) < 0) {
+		say("input %s: %s", name, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static void input_create_all(void)
+{
+	static const int power_keys[] = { KEY_POWER, -1 };
+	static const int touch_keys[] = { BTN_TOUCH, BTN_TOOL_FINGER, KEY_WAKEUP, -1 };
+	static const int touch_axes[] = { ABS_X, ABS_Y, ABS_MT_SLOT, ABS_MT_TOUCH_MAJOR,
+					  ABS_MT_TOUCH_MINOR, ABS_MT_POSITION_X, ABS_MT_POSITION_Y,
+					  ABS_MT_TRACKING_ID, -1 };
+	static const int touch_ranges[] = { TOUCH_WIDTH - 1, TOUCH_HEIGHT - 1, 9, 255, 255,
+					    TOUCH_WIDTH - 1, TOUCH_HEIGHT - 1, 65535 };
+
+	power_key = input_create("as3722-input", power_keys, NULL, NULL, 0);
+	touch_screen = input_create("synaptics_dsx", touch_keys, touch_axes, touch_ranges, 1);
+}
+
+/* One finger: down or moved to (x, y), or lifted (x < 0). */
+static void input_touch(int x, int y)
+{
+	static int touching, tracking;
+
+	input_event_write(touch_screen, EV_ABS, ABS_MT_SLOT, 0);
+	if (x < 0) {
+		if (!touching)
+			return;
+		input_event_write(touch_screen, EV_ABS, ABS_MT_TRACKING_ID, -1);
+		input_event_write(touch_screen, EV_KEY, BTN_TOUCH, 0);
+		input_event_write(touch_screen, EV_KEY, BTN_TOOL_FINGER, 0);
+	} else {
+		if (!touching)
+			input_event_write(touch_screen, EV_ABS, ABS_MT_TRACKING_ID, tracking++ & 0x7fff);
+		input_event_write(touch_screen, EV_ABS, ABS_MT_POSITION_X, x);
+		input_event_write(touch_screen, EV_ABS, ABS_MT_POSITION_Y, y);
+		input_event_write(touch_screen, EV_ABS, ABS_MT_TOUCH_MAJOR, 10);
+		input_event_write(touch_screen, EV_ABS, ABS_X, x);
+		input_event_write(touch_screen, EV_ABS, ABS_Y, y);
+		if (!touching) {
+			input_event_write(touch_screen, EV_KEY, BTN_TOUCH, 1);
+			input_event_write(touch_screen, EV_KEY, BTN_TOOL_FINGER, 1);
+		}
+	}
+	touching = x >= 0;
+	input_event_write(touch_screen, EV_SYN, SYN_REPORT, 0);
+}
+
 /* ---- the guest agent ---------------------------------------------------------------------
  * Carries out the host bridge's requests inside the robot. It talks over a virtio serial port,
  * in lines, and runs inside the robot's root.
@@ -151,6 +255,12 @@ static void put(const char *path, const char *text)
  *   accel X Y Z          what the inertial sensor measures, in milli-g
  *   gyro X Y Z           and in milli-degrees per second
  *   run ID COMMAND       run a shell command as root
+ *   pipe ID COMMAND      the same, with an input the host can write to:
+ *   feed ID HEX            some input for command ID, hex-encoded
+ *   shut ID                end of input for command ID
+ *   touch X Y            a finger touches the screen at, or moves to, this point
+ *   release              the finger lifts
+ *   power 1|0            the power key goes down or up
  * To the host:
  *   out ID HEX           some output of command ID (stdout and stderr), hex-encoded
  *   end ID STATUS        command ID has finished with this exit status
@@ -158,7 +268,8 @@ static void put(const char *path, const char *text)
 #define JOBS 8
 static struct job {
 	pid_t pid;
-	int out;	/* read end of the command's output pipe; -1 when closed */
+	int out;	/* read end of the command's output pipe */
+	int in;		/* write end of its input pipe, or -1 */
 	char id[24];
 } jobs[JOBS];
 
@@ -178,14 +289,15 @@ static void agent_send(int port, const char *text)
 	}
 }
 
-static void agent_run(int port, const char *id, const char *command)
+static void agent_run(int port, const char *id, const char *command, int with_input)
 {
 	char line[80];
-	int fds[2], i;
+	int fds[2], input[2] = { -1, -1 }, i;
 
 	for (i = 0; i < JOBS && jobs[i].pid; i++)
 		;
-	if (i == JOBS || strlen(id) >= sizeof jobs[i].id || pipe(fds) < 0) {
+	if (i == JOBS || strlen(id) >= sizeof jobs[i].id || pipe(fds) < 0 ||
+	    (with_input && pipe(input) < 0)) {
 		snprintf(line, sizeof line, "end %.20s 126\n", id);
 		agent_send(port, line);
 		return;
@@ -193,7 +305,7 @@ static void agent_run(int port, const char *id, const char *command)
 	jobs[i].pid = fork();
 	if (jobs[i].pid == 0) {
 		setsid();
-		dup2(open("/dev/null", O_RDONLY), 0);
+		dup2(with_input ? input[0] : open("/dev/null", O_RDONLY), 0);
 		dup2(fds[1], 1);
 		dup2(fds[1], 2);
 		for (i = 3; i < 64; i++)
@@ -204,15 +316,56 @@ static void agent_run(int port, const char *id, const char *command)
 		_exit(127);
 	}
 	close(fds[1]);
+	if (with_input)
+		close(input[0]);
 	if (jobs[i].pid < 0) {
 		close(fds[0]);
+		if (with_input)
+			close(input[1]);
 		jobs[i].pid = 0;
 		snprintf(line, sizeof line, "end %s 126\n", id);
 		agent_send(port, line);
 		return;
 	}
 	jobs[i].out = fds[0];
+	jobs[i].in = input[1];
+	if (with_input)	/* never wait for a command that is slow to read */
+		fcntl(input[1], F_SETFL, O_NONBLOCK);
 	strcpy(jobs[i].id, id);
+}
+
+static int hex_digit(char c)
+{
+	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/* Input for a command started with "pipe": hex digits, or NULL for the end of input. What the
+ * command is too slow to take is dropped. */
+static void agent_feed(const char *id, const char *hex)
+{
+	unsigned char data[2048];
+	size_t length = 0;
+	int i;
+
+	for (i = 0; i < JOBS; i++)
+		if (jobs[i].pid && jobs[i].in >= 0 && !strcmp(jobs[i].id, id))
+			break;
+	if (i == JOBS)
+		return;
+	if (!hex) {
+		close(jobs[i].in);
+		jobs[i].in = -1;
+		return;
+	}
+	for (; hex[0] && hex[1] && length < sizeof data; hex += 2) {
+		int high = hex_digit(hex[0]), low = hex_digit(hex[1]);
+
+		if (high < 0 || low < 0)
+			break;
+		data[length++] = high << 4 | low;
+	}
+	if (write(jobs[i].in, data, length) < 0 && errno != EAGAIN)
+		say("agent: feed %s: %s", id, strerror(errno));
 }
 
 /* Forward a command's output; when it has ended, report its exit status. */
@@ -237,6 +390,8 @@ static void agent_job_output(int port, struct job *job)
 	if (n < 0 && (errno == EINTR || errno == EAGAIN))
 		return;
 	close(job->out);
+	if (job->in >= 0)
+		close(job->in);
 	waitpid(job->pid, &status, 0);
 	snprintf(line, sizeof line, "end %s %d\n", job->id,
 		 WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
@@ -247,17 +402,34 @@ static void agent_job_output(int port, struct job *job)
 static void agent_line(int port, char *line)
 {
 	char *rest = strchr(line, ' '), *command;
+	int x, y;
 
+	if (!strcmp(line, "release")) {
+		input_touch(-1, -1);
+		return;
+	}
 	if (!rest)
 		return;
 	*rest++ = '\0';
+	if (!strcmp(line, "shut")) {
+		agent_feed(rest, NULL);
+		return;
+	}
 	if (!strcmp(line, "accel")) {
 		put("/sys/devices/platform/vhw-board/imu_accel", rest);
 	} else if (!strcmp(line, "gyro")) {
 		put("/sys/devices/platform/vhw-board/imu_gyro", rest);
-	} else if (!strcmp(line, "run") && (command = strchr(rest, ' ')) != NULL) {
+	} else if (!strcmp(line, "touch") && sscanf(rest, "%d %d", &x, &y) == 2) {
+		input_touch(x < 0 ? 0 : x, y < 0 ? 0 : y);
+	} else if (!strcmp(line, "power")) {
+		input_event_write(power_key, EV_KEY, KEY_POWER, atoi(rest) != 0);
+		input_event_write(power_key, EV_SYN, SYN_REPORT, 0);
+	} else if ((command = strchr(rest, ' ')) != NULL) {
 		*command++ = '\0';
-		agent_run(port, rest, command);
+		if (!strcmp(line, "run") || !strcmp(line, "pipe"))
+			agent_run(port, rest, command, line[0] == 'p');
+		else if (!strcmp(line, "feed"))
+			agent_feed(rest, command);
 	}
 }
 
@@ -272,6 +444,7 @@ static void serve_agent(void)
 	if (fork() != 0)
 		return;
 	enter_robot_root();
+	input_create_all();
 	for (;;) {
 		struct pollfd fds[1 + JOBS];
 		struct job *polled[JOBS];
@@ -347,22 +520,71 @@ static int copy_file(const char *from, const char *to)
 	return out < 0 || n < 0 ? -1 : 0;
 }
 
+/* Additions: a file the robot does not have, in a directory it does (/additions/<n>, listed
+ * in /additions/list). A directory on a read-only partition cannot take a new file, so the
+ * directory is shadowed: an in-memory directory with each original entry mounted into it,
+ * plus the new file, is mounted over the original. Paths and contents of the original
+ * entries stay what they were. */
+static int add_file(const char *source, const char *target, int number)
+{
+	static char shadowed[OVERRIDES][200];	/* directories already shadowed */
+	char original[64], shadow[64], from[PATH_MAX], to[PATH_MAX], directory[200];
+	const char *name = strrchr(target, '/');
+	struct dirent *entry;
+	struct stat info;
+	DIR *listing;
+	int i;
+
+	if (!name || name == target || (size_t)(name - target) >= sizeof directory)
+		return -1;
+	memcpy(directory, target, name - target);
+	directory[name - target] = '\0';
+	for (i = 0; i < OVERRIDES; i++)
+		if (!strcmp(shadowed[i], directory))	/* it is in memory now: just add the file */
+			return copy_file(source, target) < 0 || chmod(target, 0755) < 0 ? -1 : 0;
+	snprintf(shadowed[number], sizeof shadowed[number], "%s", directory);
+	snprintf(original, sizeof original, "/dev/.vhw/add%d.original", number);
+	snprintf(shadow, sizeof shadow, "/dev/.vhw/add%d", number);
+	if (mkdir(original, 0755) < 0 || mkdir(shadow, 0755) < 0 ||
+	    mount(directory, original, NULL, MS_BIND | MS_REC, NULL) < 0)
+		return -1;
+	listing = opendir(original);
+	while (listing && (entry = readdir(listing)) != NULL) {
+		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+			continue;
+		snprintf(from, sizeof from, "%s/%s", original, entry->d_name);
+		snprintf(to, sizeof to, "%s/%s", shadow, entry->d_name);
+		if (stat(from, &info) < 0)
+			continue;
+		if (S_ISDIR(info.st_mode))
+			mkdir(to, 0755);
+		else
+			close(open(to, O_WRONLY | O_CREAT, 0644));
+		if (mount(from, to, NULL, MS_BIND | MS_REC, NULL) < 0)
+			say("addition %s: %s: %s", target, entry->d_name, strerror(errno));
+	}
+	if (listing)
+		closedir(listing);
+	snprintf(to, sizeof to, "%s%s", shadow, name);
+	if (copy_file(source, to) < 0 || chmod(to, 0755) < 0 ||
+	    mount(shadow, directory, NULL, MS_BIND | MS_REC, NULL) < 0)
+		return -1;
+	return 0;
+}
+
 /* Configuration overrides. The launcher packs replacement files as /overrides/<n>, with
  * /overrides/list naming the file each one replaces. The robot's partitions stay untouched:
  * each replacement is kept in memory and mounted over its original, as soon as the
  * filesystem holding the original has been mounted by the robot's own init. */
-#define OVERRIDES 16
 static void serve_overrides(void)
 {
-	static char target[OVERRIDES][200];
+	static char target[OVERRIDES][200], addition[OVERRIDES][200];
 	char from[64], to[64];
-	int number[OVERRIDES], count = 0, pending, tries, i;
+	int number[2 * OVERRIDES], count = 0, added = 0, pending, tries, i;
 	FILE *list = fopen("/overrides/list", "r");
 
-	if (!list)
-		return;
 	mkdir(NEWROOT "/dev/.vhw", 0755);
-	while (count < OVERRIDES && fscanf(list, "%d %199s", &number[count], target[count]) == 2) {
+	while (list && count < OVERRIDES && fscanf(list, "%d %199s", &number[count], target[count]) == 2) {
 		snprintf(from, sizeof from, "/overrides/%d", number[count]);
 		snprintf(to, sizeof to, NEWROOT "/dev/.vhw/%d", number[count]);
 		if (copy_file(from, to) < 0)
@@ -370,10 +592,31 @@ static void serve_overrides(void)
 		else
 			count++;
 	}
-	fclose(list);
-	if (!count || fork() != 0)
+	if (list)
+		fclose(list);
+	list = fopen("/additions/list", "r");
+	while (list && added < OVERRIDES && fscanf(list, "%d %199s", &number[OVERRIDES + added],
+						    addition[added]) == 2) {
+		snprintf(from, sizeof from, "/additions/%d", number[OVERRIDES + added]);
+		snprintf(to, sizeof to, NEWROOT "/dev/.vhw/new%d", added);
+		if (copy_file(from, to) < 0)
+			say("addition %s: %s", addition[added], strerror(errno));
+		else
+			added++;
+	}
+	if (list)
+		fclose(list);
+	if ((!count && !added) || fork() != 0)
 		return;
 	enter_robot_root();
+	for (i = 0; i < added; i++) {
+		snprintf(from, sizeof from, "/dev/.vhw/new%d", i);
+		if (add_file(from, addition[i], i) < 0)
+			say("addition %s: %s", addition[i], strerror(errno));
+		else
+			say("addition in place: %s", addition[i]);
+		unlink(from);
+	}
 	for (pending = count, tries = 0; pending && tries < 3000; tries++) {
 		for (i = 0; i < count; i++) {
 			if (!target[i][0] || access(target[i], F_OK) < 0)

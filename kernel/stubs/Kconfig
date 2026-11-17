@@ -5,3 +5,14 @@ config VHW_BOARD
 	  Temperature sensors, fan, backlight, GPIO lines and an inertial sensor with the
 	  names and paths found on a real robot, backed by plain values. For the robot-emulator
 	  virtual machine only.
+
+config VHW_DISPLAY
+	bool "A display controller without a display"
+	depends on DRM
+	select DRM_KMS_HELPER
+	select DRM_KMS_CMA_HELPER
+	select DRM_GEM_CMA_HELPER
+	help
+	  One always-connected output of the robot's screen size on the generic
+	  mode-setting interface; the host reads the picture from guest memory. For the
+	  robot emulator only.

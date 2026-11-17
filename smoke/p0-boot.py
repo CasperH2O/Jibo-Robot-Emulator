@@ -70,8 +70,10 @@ def main():
     code, out = run('cat /proc/1/comm; readlink /proc/1/exe')
     check('PID 1 is the image\'s own init', out.split() == ['init', '/bin/busybox'], ' '.join(out.split()))
     code, out = run('cat /proc/mounts')
-    mounts = {line.split()[1]: line.split()[0] for line in out.splitlines() if line.startswith('/dev/')}
     expected = {'/': '/dev/root', '/usr/local': '/dev/mmcblk0p4', '/var': '/dev/mmcblk0p5', '/opt': '/dev/mmcblk0p6'}
+    # Only the robot's own mount points: vhw/init.c adds in-memory mounts of its own.
+    mounts = {line.split()[1]: line.split()[0] for line in out.splitlines()
+              if line.startswith('/dev/') and line.split()[1] in expected}
     if mounts.get('/') == '/dev/mmcblk0p1':
         expected['/'] = '/dev/mmcblk0p1'
     check('partitions mounted where the robot mounts them', mounts == expected, mounts)

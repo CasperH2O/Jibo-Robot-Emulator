@@ -125,6 +125,14 @@ disable SERIO_AMBAKMI
 disable KEYBOARD_ATKBD
 disable MOUSE_PS2
 
+# kernel/stubs/vhw-display.c: the screen. Its picture needs a few megabytes of contiguous
+# memory, which the contiguous memory allocator sets aside.
+enable DRM
+enable VHW_DISPLAY
+enable CMA
+set-val CMA_SIZE_MBYTES 32
+disable FRAMEBUFFER_CONSOLE
+disable FB_ARMCLCD
+
 # Not present in the virtual machine.
-disable FB
 disable USB

@@ -3,7 +3,7 @@
 
     scripts/emu <profile> start           boot it
     scripts/emu <profile> status          running or not
-    scripts/emu <profile> stop            shut down cleanly (cuts the power after five minutes)
+    scripts/emu <profile> stop            shut down cleanly (cuts the power if that takes too long)
     scripts/emu <profile> kill            cut the power
     scripts/emu <profile> exec '<cmd>'    run one shell command in the guest as root
     scripts/emu <profile> shell           interactive root shell   (Ctrl-] leaves)

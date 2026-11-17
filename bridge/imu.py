@@ -40,6 +40,11 @@ def joint_angle(axis, turns):
     return (-angle if axis['flipped'] else angle) - axis['offset']
 
 
+def wrapped(angle):
+    """An angle brought into -pi..pi."""
+    return (angle + math.pi) % (2 * math.pi) - math.pi
+
+
 def orientation(model, turns):
     """Rotation of the sensor frame in the base frame; turns maps axis name to shaft turns."""
     tilts, axes = model['tilts'], model['axes']

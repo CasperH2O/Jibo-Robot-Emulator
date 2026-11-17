@@ -8,6 +8,7 @@ import json
 import subprocess
 
 from . import disk
+from .paths import SYSTEM
 
 TOOLS = '/usr/sbin:/sbin:/usr/bin:/bin'
 # At time scale 1 the emulated processors are several times slower than the robot's, and the
@@ -22,11 +23,21 @@ def _json(change):
     return apply
 
 
+SOFTWARE_GL = SYSTEM / 'gl/libosmesa.so'  # built by gl/build.sh
+ELECTRON = '/usr/bin/electron/electron'
+# The skill runtime reads its arguments by position, so the extra switch goes at the end.
+ELECTRON_WRAPPER = f'#!/bin/sh\nexec {ELECTRON} "$@" --use-gl=osmesa\n'
+
+
 @_json
 def _system_manager(config, _profile, timescale):
     patience = max(1, -(-REAL_TIME_PATIENCE // timescale))
     for service in config['SystemManager']['service']['services']:
         service['startup_timeout'] *= patience
+    # The skill runtime draws with the graphics processor. Without one it can use the software
+    # renderer that additions() puts next to it, when started through the wrapper there.
+    if SOFTWARE_GL.exists():
+        config['SystemManager']['skill']['executable'] = ELECTRON + '-software-gl'
     return config
 
 
@@ -53,12 +64,25 @@ def _time_servers(content, _profile, timescale):
                     if not line.lstrip().startswith(b'server'))
 
 
+def _x_server(content, _profile, _timescale):
+    # The X server is configured for the vendor's graphics driver and a panel mounted on its
+    # side. The emulator's display (kernel/stubs/vhw-display.c) is the generic kind, already upright.
+    text = content.decode()
+    text = text.replace('Driver      "nvidia"', 'Driver      "modesetting"\n    Option      "SWcursor" "true"')
+    text = text.replace('Load        "glx"', 'Disable     "glx"')  # the vendor's GL extension
+    text = text.replace('Option\t"Rotate"\t"left"', '')
+    if 'modesetting' not in text or 'Rotate' in text.split('Section "InputDevice"')[0]:
+        raise SystemExit('The X configuration in this image is not the one robot-emulator knows how to adapt')
+    return text.encode()
+
+
 # partition, path inside it, path in the running robot, change (returns None for "leave it")
 OVERRIDES = (
     ('services', '/etc/jibo-system-manager.json', '/usr/local/etc/jibo-system-manager.json', _system_manager),
     ('services', '/etc/jibo-identity-service.json', '/usr/local/etc/jibo-identity-service.json', _identity),
     ('services', '/etc/jibo-lps-service.json', '/usr/local/etc/jibo-lps-service.json', _perception),
     ('rootfsA', '/etc/ntp.conf', '/etc/ntp.conf', _time_servers),
+    ('rootfsA', '/etc/X11/xorg.conf', '/etc/X11/xorg.conf', _x_server),
 )
 
 
@@ -83,3 +107,11 @@ def build(profile, timescale):
         if content is not None:
             files[target] = content
     return files
+
+
+def additions(_profile):
+    """{path in the running robot: content} of files the robot does not have."""
+    if not SOFTWARE_GL.exists():
+        return {}
+    return {'/usr/bin/electron/libosmesa.so': SOFTWARE_GL.read_bytes(),
+            ELECTRON + '-software-gl': ELECTRON_WRAPPER.encode()}
