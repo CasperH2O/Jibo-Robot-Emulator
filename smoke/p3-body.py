@@ -111,6 +111,7 @@ def main():
     loud = [index for index, value in enumerate(left) if abs(value) > 500]
     words = left[max(0, loud[0] - 9600):loud[-1] + 9600:3] if loud else ()
     code, lines = machine.execute('grep -a -c "" /var/log/messages')
+    cloud = json.loads(bridge('/state')[1]).get('cloud') or {}  # the gateway's counters before
     bridge('/mic', struct.pack(f'<{len(words)}h', *words))
     heard = ''
     for _ in range(15):
@@ -118,8 +119,26 @@ def main():
         code, heard = machine.execute(f'tail -n +{int(lines) + 1} /var/log/messages | grep -a -c \'"type":"hotphrase"\'')
         if heard.strip() not in ('', '0'):
             break
-    check('the robot recognises its wake word in sound sent to its microphones',
-          heard.strip() not in ('', '0'), f'{len(words) / 16000:.1f} s of sound sent')
+    recognised = check('the robot recognises its wake word in sound sent to its microphones',
+                       heard.strip() not in ('', '0'), f'{len(words) / 16000:.1f} s of sound sent')
+
+    # With keys for a cloud, the robot then opens a listening connection to its speech hub.
+    # Whether a cloud answers is not this repository's business: none reachable is reported,
+    # not failed.
+    if recognised and cloud.get('registered'):
+        after = cloud
+        for _ in range(20):
+            time.sleep(machine.timescale)
+            after = json.loads(bridge('/state')[1])['cloud']
+            if after['streams'] > cloud['streams'] or after['unreachable'] > cloud['unreachable']:
+                break
+        if after['unreachable'] > cloud['unreachable'] and after['streams'] == cloud['streams']:
+            print('info  the robot called its cloud after the wake word; no server answered there')
+        else:
+            check('after the wake word the robot opens a connection to its speech hub',
+                  after['streams'] > cloud['streams'], {key: after[key] for key in ('requests', 'streams')})
+    else:
+        print('info  the speech hub is not checked: the robot has no keys for a cloud')
 
     result = {'profile': machine.profile['name'], 'numbers': numbers, 'checks': checks,
               'passed': all(c['ok'] for c in checks)}

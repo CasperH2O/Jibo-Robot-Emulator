@@ -106,7 +106,9 @@ class Gateway:
     def __init__(self, settings):
         self.settings = settings
         self.routes = {name: tuple(target) for name, target in settings['routes'].items()}
-        self.counts = {'requests': 0, 'redated': 0, 'not_reproduced': 0, 'unknown_host': 0, 'unreachable': 0}
+        # 'streams' counts WebSocket connections: the robot's speech hub and notifications.
+        self.counts = {'requests': 0, 'streams': 0, 'redated': 0, 'not_reproduced': 0, 'unknown_host': 0,
+                       'unreachable': 0}
         self.warned = False
 
     def state(self):
@@ -174,6 +176,8 @@ class Gateway:
             log(f'{name}: nothing answers at {host}:{port} ({error})')
             await self._refuse(writer, '502 Bad Gateway', f'robot-emulator: nothing answers at {host}:{port} for {name}')
             return
+        if upgrade:
+            self.counts['streams'] += 1
         upstream_writer.write('\r\n'.join([request, *lines]).encode('latin-1') + b'\r\n\r\n' + body)
         await asyncio.gather(_carry(reader, upstream_writer), _carry(upstream_reader, writer))
 

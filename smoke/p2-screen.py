@@ -16,6 +16,9 @@ numbers and screenshots to data/robots/<profile>/run/. It leaves the robot runni
 "normal"; the profile's own mode is back in place for the next start.
 Exit status 0 means every check passed.
 
+The bridge is started without WebGL forwarding: what is checked is what the robot draws by
+itself. smoke/p2-forwarding.py checks the drawing in a browser.
+
 Not checked, because it needs a cloud the robot is paired with: that the main skill gets past
 its start-up picture to the robot's face.
 """
@@ -66,8 +69,12 @@ def main():
                          '(Or pass --running to check a robot that is already up.)' if not running
                          else 'The virtual robot is not running.')
     started = time.monotonic()
+    # This check is about the robot's own drawing, so nothing is drawn for it in a browser.
+    machine.profile.setdefault('screen', {})['forward_gl'] = False
     if not running:
         machine.start()
+    elif json.loads(urllib.request.urlopen(f'http://127.0.0.1:{emulator.BRIDGE_PORT}/state').read()).get('gl'):
+        raise SystemExit('The running robot forwards its WebGL to browsers; run this check from a stopped robot.')
     numbers = {'timescale': machine.timescale, 'measured_from_boot': not running}
     mode_file = '/var/jibo/mode.json'
 

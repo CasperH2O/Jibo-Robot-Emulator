@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check of the WebGL forwarding's bookkeeping (bridge/gl_state.py) and framing (bridge/ws.py).
+"""Check of the WebGL forwarding's bookkeeping (bridge/gl_state.py), its framing (bridge/ws.py)
+and of who the bridge answers (who_asks in bridge/__main__.py).
 
     smoke/gl-state.py
 
@@ -17,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bridge import gl_state, ws  # noqa: E402
+from bridge.__main__ import who_asks  # noqa: E402
 
 ARRAY_BUFFER, TEXTURE_2D, FLIP_Y = 0x8892, 0x0DE1, 37440
 checks = []
@@ -110,6 +112,20 @@ def main():
     check('WebSocket frames survive masking and unmasking', asyncio.run(framing()))
     check('the handshake answer is the one the standard gives for its example key',
           ws.accept_key('dGhlIHNhbXBsZSBub25jZQ==') == 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=')
+
+    # Who the bridge answers: every page in a browser on this machine can send it requests.
+    def asks(path, host, origin=None):
+        return who_asks(path, {b'host': host.encode(), **({b'origin': origin.encode()} if origin else {})})
+    check('tools and the built-in page may use everything',
+          asks('/exec', '127.0.0.1:8290') == 'own' and asks('/exec', 'localhost:8290', 'http://localhost:8290') == 'own')
+    check('a page from another port on this machine is known as such, to be kept from the robot\'s inside',
+          asks('/state', '127.0.0.1:8290', 'http://localhost:18080') == 'local'
+          and asks('/exec', '127.0.0.1:8290', 'http://localhost:18080') == 'local')
+    check('a web site, a page without an origin of its own, and a foreign name for this machine get nothing',
+          asks('/touch', '127.0.0.1:8290', 'https://example.org') is None
+          and asks('/touch', '127.0.0.1:8290', 'null') is None and asks('/state', 'example.org:8290') is None)
+    check('only the skill\'s page in the robot reaches the robot\'s end of the forwarding',
+          asks('/gl/robot', '172.24.84.1:8290', 'file://') == 'robot' and asks('/state', '172.24.84.1:8290') is None)
     print('GO' if all(checks) else 'NO-GO')
     return 0 if all(checks) else 1
 

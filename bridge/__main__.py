@@ -248,8 +248,35 @@ def web_file(path):
         return None
 
 
+LOCAL_NAMES = ('127.0.0.1', 'localhost', '[::1]')
+TOOLING = ('/exec', '/gl/eval', '/override')  # these act inside the robot; see who_asks()
+
+
+def who_asks(path, headers):
+    """Who a request comes from, judged by what a browser cannot forge: 'robot' (the skill's
+    page, which reaches the bridge at the host's address as the robot sees it), 'own' (a tool
+    without a browser, or the built-in page), 'local' (a page served from this machine, such
+    as a simulator), or None (anything else: a web site, a name that merely resolves here).
+
+    The bridge listens on this machine only, but every page open in a browser on this machine
+    can send requests to it. So a page from elsewhere gets nothing, and only the bridge's own
+    page and tools may use the endpoints that act inside the robot."""
+    host = headers.get(b'host', b'').decode().lower()
+    origin = headers.get(b'origin', b'').decode().lower()
+    name = host.rsplit(':', 1)[0] if host.count(':') == 1 or host.startswith('[') else host
+    if name == HOST_ADDRESS:
+        return 'robot' if path == '/gl/robot' else None
+    if name not in LOCAL_NAMES:
+        return None
+    if not origin or origin == 'http://' + host:
+        return 'own'
+    scheme, _, rest = origin.partition('://')
+    origin_name = rest.rsplit(':', 1)[0] if rest.count(':') == 1 or rest.startswith('[') else rest
+    return 'local' if scheme in ('http', 'https') and origin_name in LOCAL_NAMES else None
+
+
 async def serve_http(ports, agent, screen, audio, model, gateway, forwarder, reader, writer):
-    status, body = '200 OK', {}
+    status, body, shared = '200 OK', {}, ''
     try:
         request = (await asyncio.wait_for(reader.readline(), 5)).split()
         length, headers = 0, {}
@@ -262,6 +289,22 @@ async def serve_http(ports, agent, screen, audio, model, gateway, forwarder, rea
         method, target = (request + [b'', b''])[:2]
         path, _, query = target.decode().partition('?')
         query = dict(urllib.parse.parse_qsl(query))
+        asker = who_asks(path, headers)
+        if asker is None or (path in TOOLING and asker != 'own') or (path == '/gl/robot') != (asker == 'robot'):
+            writer.write(b'HTTP/1.0 403 Forbidden\r\nContent-Length: 0\r\n\r\n')
+            await writer.drain()
+            writer.close()
+            return
+        if asker == 'local':
+            # A page from another port on this machine may read what it asked for.
+            shared = (f"Access-Control-Allow-Origin: {headers[b'origin'].decode()}\r\nVary: Origin\r\n"
+                      'Access-Control-Expose-Headers: X-Position\r\n')
+            if method == b'OPTIONS':
+                writer.write(('HTTP/1.0 204 No Content\r\n' + shared + 'Access-Control-Allow-Methods: GET, POST\r\n'
+                              'Access-Control-Allow-Headers: Content-Type\r\nContent-Length: 0\r\n\r\n').encode())
+                await writer.drain()
+                writer.close()
+                return
         if (forwarder and path in ('/gl', '/gl/robot') and headers.get(b'upgrade', b'').lower() == b'websocket'
                 and b'sec-websocket-key' in headers):
             # The skill's WebGL calls, from the skill's page in the robot to the browsers (gl.py).
@@ -272,7 +315,7 @@ async def serve_http(ports, agent, screen, audio, model, gateway, forwarder, rea
         picture = ('image/png', screen.png()) if path == '/screen.png' else None
         if page or (picture and picture[1]):
             kind, data = page or picture
-            writer.write(f'HTTP/1.0 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\n'
+            writer.write(f'HTTP/1.0 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\n{shared}'
                          f'Content-Length: {len(data)}\r\n\r\n'.encode() + data)
             await writer.drain()
             writer.close()
@@ -283,7 +326,7 @@ async def serve_http(ports, agent, screen, audio, model, gateway, forwarder, rea
             # plus their length. A position of -1 means "from now".
             position, sound = audio.speaker_from(int(query.get('from', -1)))
             writer.write(f'HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\n'
-                         f'X-Position: {position}\r\nAccess-Control-Expose-Headers: X-Position\r\n'
+                         f'X-Position: {position}\r\n{shared}'
                          f'Cache-Control: no-store\r\nContent-Length: {len(sound)}\r\n\r\n'.encode() + sound)
             await writer.drain()
             writer.close()
@@ -360,7 +403,7 @@ async def serve_http(ports, agent, screen, audio, model, gateway, forwarder, rea
         status, body = '400 Bad Request', {'error': repr(error)}
     data = json.dumps(body).encode()
     try:
-        writer.write(f'HTTP/1.0 {status}\r\nContent-Type: application/json\r\n'
+        writer.write(f'HTTP/1.0 {status}\r\nContent-Type: application/json\r\n{shared}'
                      f'Content-Length: {len(data)}\r\n\r\n'.encode() + data)
         await writer.drain()
     except OSError:

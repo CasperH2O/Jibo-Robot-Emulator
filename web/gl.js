@@ -82,9 +82,20 @@ class Replayer {
     canvas.width = about.size[0];
     canvas.height = about.size[1];
     canvas.hidden = true;
+    this.place(canvas, about);
     const gl = canvas.getContext('webgl', about.attributes) || canvas.getContext('experimental-webgl', about.attributes);
     this.holder.appendChild(canvas);
     this.contexts.set(id, { canvas, gl, objects: new Map(), extensions: {}, drawn: false });
+  }
+
+  // Where the skill's canvas sits on the robot's 1280 x 720 screen is where ours goes.
+  place(canvas, about) {
+    const [left, top, width, height] = about.box || [0, 0, 1280, 720];
+    if (!width || !height) return;
+    canvas.style.left = (100 * left / 1280) + '%';
+    canvas.style.top = (100 * top / 720) + '%';
+    canvas.style.width = (100 * width / 1280) + '%';
+    canvas.style.height = (100 * height / 720) + '%';
   }
 
   value(context, batch, packed) {
@@ -110,6 +121,7 @@ class Replayer {
       if (name === '!size') {
         if (context.canvas.width !== packed.size[0]) context.canvas.width = packed.size[0];
         if (context.canvas.height !== packed.size[1]) context.canvas.height = packed.size[1];
+        this.place(context.canvas, packed);
         continue;
       }
       try {

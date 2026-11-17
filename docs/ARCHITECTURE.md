@@ -134,10 +134,18 @@ robot's hardware and the outside: the built-in page uses nothing else, and anoth
 (a richer 3D body, a test) can use the same requests. It is plain HTTP with polling; nothing
 needs a library.
 
+Who may use it: the bridge listens on this machine only, but every page open in a browser
+here can send it requests, so it looks at where a request comes from (`who_asks` in
+`bridge/__main__.py`). Tools without a browser and the built-in page may use everything. A
+page served from another port on this machine (a simulator, say) may use everything except
+the three requests that act inside the robot (`/exec`, `/gl/eval`, `/override`), and gets the
+headers that let it read the answers. A page from anywhere else, or a request for a name
+that merely resolves to this machine, gets 403.
+
 | Request | Answer |
 |---|---|
 | `GET /` | The built-in page (`web/index.html`): screen, light ring, joint angles, touch, power button, sound |
-| `GET /state` | JSON: `cloud` (the gateway's routes and counters, or null), `gl` (where the skill's WebGL is drawn: browsers connected, pages with the script, batches passed), `joints` (neck, torso, pelvis angles in radians, as the robot's body service reports them), `boards` (per board: position in turns, velocity, mode, flags, `led` as red, green, blue from 0 to 1, packet counts), `screen` size, `agent`, `timescale` |
+| `GET /state` | JSON: `cloud` (the gateway's routes and counters, `streams` being the robot's speech-hub and notification connections; or null), `gl` (where the skill's WebGL is drawn: browsers connected, pages with the script, batches passed), `joints` (neck, torso, pelvis angles in radians, as the robot's body service reports them), `boards` (per board: position in turns, velocity, mode, flags, `led` as red, green, blue from 0 to 1, packet counts), `screen` size, `agent`, `timescale` |
 | `GET /screen.png` | The robot's screen now, 1280 × 720 |
 | `GET /screen` | JSON: its size, the share of it that is lit, a checksum that changes when the picture does |
 | `GET /screen/pixel?x=&y=` | JSON: the colour of one point |

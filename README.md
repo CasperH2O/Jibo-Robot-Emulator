@@ -35,8 +35,9 @@ scripts/emu phoenix stop
 ```
 
 Then open **http://127.0.0.1:8290/** for the robot's screen, light ring, joint angles, touch
-and sound. `smoke/p0-boot.py`, `p1-services.py`, `p2-screen.py` and `p3-body.py` (each with
-the profile name, here `phoenix`) run the gate checks.
+and sound. `smoke/p0-boot.py`, `p1-services.py`, `p2-screen.py`, `p2-forwarding.py` and
+`p3-body.py` (each with the profile name, here `phoenix`) run the gate checks on a robot;
+`smoke/cloud-gateway.py` and `smoke/gl-state.py` need none.
 
 Things to know:
 
