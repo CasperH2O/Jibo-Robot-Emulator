@@ -88,7 +88,7 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Piece | Where | What it does |
 |---|---|---|
 | Launcher | `robotemu/`, `scripts/` | Fetches and unpacks an image, builds the disk, starts and stops QEMU and the bridge |
-| Kernel | `kernel/` | Upstream 3.10.104 configuration, three stand-in drivers (`stubs/`), three small patches (`patches/`) |
+| Kernel | `kernel/` | Upstream 3.10.104 configuration, two stand-in drivers (`stubs/`), five small patches (`patches/`) |
 | Software OpenGL | `gl/` | Builds Mesa's off-screen renderer for the skill runtime |
 | Built-in page | `web/` | The robot's screen and body in a browser, served by the bridge |
 | Init and guest agent | `vhw/init.c` | Runs before the robot's init: names devices, mounts configuration overrides and added files, creates the input devices, serves a root shell, and carries out the bridge's requests inside the robot |
@@ -101,7 +101,10 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 The emulated processors are several times slower than the robot's, and this machine type has
 at most four. The robot's software has work that must keep up with real time, so our kernel can
 let the robot's clock run slower than ours (`vhw.timescale=N`, `kernel/patches/timescale.patch`).
-The bridge keeps the emulated hardware on the same slowed clock. The default is 4.
+The bridge keeps the emulated hardware on the same slowed clock. The default is 4; the
+Phoenix profile uses 2, which works once the audio service's speech enhancement is off
+(`"audio": {"speech_enhancement": false}` in the profile; see [DEVIATIONS.md](DEVIATIONS.md)).
+At real time the robot's processors are only a quarter idle with nothing running on top.
 
 ### Guest agent protocol
 
@@ -144,8 +147,8 @@ needs a library.
 | `POST /mic` | The body is sound for the robot's microphones: 16 kHz, 1 channel, 16-bit little-endian. It is played to all six microphones |
 | `POST /exec?timeout=S` | For tooling: runs the body as a shell command in the guest as root; JSON `status` and `output` |
 
-Sound follows the robot's clock. With the time scale at 4, a sentence the robot speaks for
-two seconds arrives over eight; the built-in page collects it until the robot pauses and
+Sound follows the robot's clock. With the time scale at 2, a sentence the robot speaks for
+two seconds arrives over four; the built-in page collects it until the robot pauses and
 then plays it at normal speed. Sound sent to the microphones is taken in at the robot's pace
 as well, so a client sends a whole utterance and the bridge feeds it.
 

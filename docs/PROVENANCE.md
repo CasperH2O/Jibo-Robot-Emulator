@@ -87,5 +87,7 @@ by feeding the robot's unmodified software an input and reading its own output.
 |---|---|---|
 | The audio service captures 8 channels at 16 kHz from `hw:ADC` and plays 2 channels at 48 kHz to `hw:TLV320DAC3100`; channels 0 to 5 are the microphones | `bridge/audio.py` | Robot: `/proc/asound`. Image: `jibo-audio-service.json`. Experiment: sound played to all six microphone channels is recognised |
 | The image has `arecord` and `aplay` | `bridge/audio.py` | Image: `/usr/bin` |
+| The robot sets the microphone converter's and the amplifier's mixer controls by number at start-up | `kernel/patches/aloop-without-controls.patch` | Image: `/root/InAudioSetup.sh`, `/root/OutAudioSetup.sh`, run by `/etc/init.d/S57alsa-volume`. Experiment: on a stock loopback card control 1 then reads 80000 and the card captures a quarter too fast |
+| `AudioService.useMMFx` switches the microphone-array processing on and off; the wake word is recognised either way | `robotemu/overrides.py` | Image: the key in `jibo-audio-service.json`. Experiment: `smoke/p3-body.py` passes with it off; the audio service's busiest thread goes from 64% of an emulated processor to 2% |
 | The speech service takes `POST /tts_speak` with `prompt`, `locale`, `voice` and `mode` on port 8089 | `smoke/p3-body.py` | Image: strings in `libJiboTTSService.so`. Experiment |
 | A recognised wake word is logged by the audio service as a detection of type `hotphrase` | `smoke/p3-body.py` | Experiment |

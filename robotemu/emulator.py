@@ -42,7 +42,8 @@ TIMESCALE = 4
 # The robot's four sound cards, in its order. The first two stand in for the microphone
 # converter and the speaker amplifier: loopback cards whose other end the host bridge uses.
 # vhw/init.c gives them the robot's card names.
-SOUND = 'snd-aloop.enable=1,1,1 snd-aloop.index=0,1,2 snd-dummy.index=3'
+SOUND = ('snd-aloop.enable=1,1,1 snd-aloop.index=0,1,2 snd-aloop.controls=0,0,1 '
+         'snd-dummy.index=3')
 
 
 class Emulator:

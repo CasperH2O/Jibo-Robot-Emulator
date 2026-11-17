@@ -14,5 +14,9 @@
   "mode": "int-developer",
   "cloud": {
     "hosts": {}
+  },
+  "timescale": 2,
+  "audio": {
+    "speech_enhancement": false
   }
 }

@@ -19,7 +19,8 @@ REAL_TIME_PATIENCE = 12
 def _json(change):
     """Wrap a change to a JSON configuration file."""
     def apply(content, profile, timescale):
-        return (json.dumps(change(json.loads(content), profile, timescale), indent=4) + '\n').encode()
+        changed = change(json.loads(content), profile, timescale)
+        return None if changed is None else (json.dumps(changed, indent=4) + '\n').encode()
     return apply
 
 
@@ -56,6 +57,17 @@ def _perception(config, _profile, _timescale):
     return config
 
 
+@_json
+def _audio(config, profile, _timescale):
+    # The speech-enhancement stage (microphone array processing) is floating-point signal
+    # processing, the slowest kind of code to emulate: one thread of it needs more than two
+    # host cores at real time. A profile can switch it off with the robot's own setting.
+    if profile.get('audio', {}).get('speech_enhancement', True):
+        return None
+    config['AudioService']['useMMFx'] = False
+    return config
+
+
 def _time_servers(content, _profile, timescale):
     # A robot whose clock runs slow on purpose must not be corrected by internet time servers.
     if timescale == 1:
@@ -81,6 +93,7 @@ OVERRIDES = (
     ('services', '/etc/jibo-system-manager.json', '/usr/local/etc/jibo-system-manager.json', _system_manager),
     ('services', '/etc/jibo-identity-service.json', '/usr/local/etc/jibo-identity-service.json', _identity),
     ('services', '/etc/jibo-lps-service.json', '/usr/local/etc/jibo-lps-service.json', _perception),
+    ('services', '/etc/jibo-audio-service.json', '/usr/local/etc/jibo-audio-service.json', _audio),
     ('rootfsA', '/etc/ntp.conf', '/etc/ntp.conf', _time_servers),
     ('rootfsA', '/etc/X11/xorg.conf', '/etc/X11/xorg.conf', _x_server),
 )

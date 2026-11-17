@@ -7,17 +7,17 @@ adds a line here in the same commit.
 
 | Real robot | Virtual robot | Why |
 |---|---|---|
-| Runs in real time | By default the robot's clock runs **4 times slower** than ours (`vhw.timescale`). Everything the robot does takes four times as long to watch; inside the robot nothing is different | The emulated processors are several times slower than the robot's, and there can be at most four. Software that must keep up with real time (audio above all) otherwise falls behind, and services miss their start-up windows. Set `"timescale"` in a profile, or `ROBOTEMU_TIMESCALE`, to change it |
+| Runs in real time | The robot's clock runs **slower than ours** (`vhw.timescale`): 2 times in the Phoenix profile, 4 times when a profile does not say. Everything the robot does takes that many times as long to watch; inside the robot nothing is different | The emulated processors are several times slower than the robot's, and there can be at most four. Software that must keep up with real time (audio above all) otherwise falls behind, and services miss their start-up windows. Set `"timescale"` in a profile, or `ROBOTEMU_TIMESCALE`, to change it. Time scale 2 needs speech enhancement switched off (see Configuration); with it on, use 4 |
 | Sets its clock from internet time servers | The time servers are removed from `/etc/ntp.conf` when the time scale is not 1 | They would keep correcting a clock that runs slow on purpose |
 
 ## Machine and kernel
 
 | Real robot | Virtual robot | Why |
 |---|---|---|
-| NVIDIA Tegra K1 board, 4 × Cortex-A15, 2 GB RAM | QEMU `vexpress-a15`, 4 × Cortex-A15, 2 GB RAM | QEMU has no Tegra K1 machine |
-| Vendor Linux 3.10.104 with board drivers | Upstream Linux 3.10.104 built for `vexpress-a15`, with our stand-in drivers (`kernel/stubs`) and three small patches (`kernel/patches`) | The vendor kernel supports only its own board |
+| NVIDIA Tegra K1 board, 4 × Cortex-A15, 2 GB RAM | QEMU `vexpress-a15`, 4 × Cortex-A15, 2 GB RAM. The machine's device tree describes two processors; a patch adds the other two (`four-cpus.patch`) | QEMU has no Tegra K1 machine |
+| Vendor Linux 3.10.104 with board drivers | Upstream Linux 3.10.104 built for `vexpress-a15`, with our stand-in drivers (`kernel/stubs`) and five small patches (`kernel/patches`), each of which says why it exists | The vendor kernel supports only its own board |
 | Bootloader loads the kernel from the root partition | QEMU loads our kernel directly | No bootloader is emulated |
-| eMMC `mmcblk0` with boot areas `mmcblk0boot0/1` | A virtio disk that our kernel names `mmcblk0`; no boot areas, no MMC attributes in sysfs; 16 GiB instead of 14.7 | QEMU's SD card on this machine reads at under 1 MB/s |
+| Storage is an eMMC chip on the board's SD/MMC controller: `mmcblk0`, with boot areas `mmcblk0boot0/1` | **Not an MMC device at all.** The disk is a virtio disk, a kind of storage that exists only in virtual machines. One kernel patch (`virtio-blk-as-mmcblk.patch`) gives it the name `mmcblk0`, so the six partitions have the robot's device names and nothing on the partitions changes. What is missing: the boot areas, everything under `/sys/class/mmc_host` and the chip's attributes in sysfs (name, serial number, wear), and MMC commands. 16 GiB instead of 14.7 | Speed only. QEMU can emulate an SD card on this machine, which would be the robot's kind of storage, but it read 8 MiB in 20 s; a boot reached the system manager after 132 s on it and after 72 s on the virtio disk. To go back, attach the image with QEMU's `-sd` and leave the patch out |
 | Console on `ttyS0` | Console on `ttyAMA0`; `/dev/ttyS0` is a link to it, so the robot's login prompt still appears | Different serial hardware |
 | Kernel loads driver modules from `/lib/modules` | Module loading is switched off; `modprobe` fails | Those modules were built for the robot's kernel and could crash this one. What we need is built in |
 | Wi-Fi (`wlan0`), wired `eth0` unused | No Wi-Fi; `eth0` on QEMU's user network, using the robot's own static address 172.24.84.101 | No radio to emulate yet |
@@ -34,7 +34,7 @@ adds a line here in the same commit.
 | Battery, charger | Always on its charger with a full battery | |
 | Temperature sensors, fan | Fixed values; the fan setting is remembered and does nothing | |
 | Inertial sensor | Reports a robot standing upright and still, following the body's pose; never a fall, a tilt or a turn of the whole robot | |
-| Microphone converter and speaker amplifier (sound cards `ADC`, `TLV320DAC3100`) | Loopback sound cards with the same card names. The bridge records the speaker card's other end and plays into the microphone card's other end, with the robot's own `arecord` and `aplay`. All six microphones hear the same sound; the two channels that carry the speaker's signal back for echo cancelling are silent. The cards' mixer controls are missing, so the robot's volume set-up scripts report errors | No such hardware |
+| Microphone converter and speaker amplifier (sound cards `ADC`, `TLV320DAC3100`) | Loopback sound cards with the same card names. The bridge records the speaker card's other end and plays into the microphone card's other end, with the robot's own `arecord` and `aplay`. All six microphones hear the same sound; the two channels that carry the speaker's signal back for echo cancelling are silent. The two cards have no mixer controls at all, so the robot's volume set-up scripts report errors | No such hardware. A loopback card's own controls are left out (`aloop-without-controls.patch`) because the robot sets the real chips' controls by number, and the same numbers on a loopback card change how fast it runs |
 | Power key, touch screen | Input devices with the same names, numbers and event types, created by the guest agent; the touch screen reports 1280×720 screen coordinates | No such hardware; the ranges a real panel reports are to be confirmed on a robot |
 | Cameras | None; perception runs with its frame player selected, which stays idle | Planned for P4 |
 
@@ -57,6 +57,7 @@ running robot (`robotemu/overrides.py`).
 | `/usr/local/etc/jibo-system-manager.json` | Start-up time-outs multiplied (by 12 at time scale 1, by 3 at the default 4) | Services start more slowly than on the robot |
 | `/usr/local/etc/jibo-identity-service.json` | Face identifier `resnetfaceid` instead of `deepid` | `deepid` needs the robot's graphics processor |
 | `/usr/local/etc/jibo-lps-service.json` | `CaptureSubsystem.player` set to true | The camera pipeline needs the graphics processor; see Cameras above |
+| `/usr/local/etc/jibo-audio-service.json` | Only when the profile has `"audio": {"speech_enhancement": false}`, as the Phoenix profile does: `useMMFx` set to false, which switches off the microphone-array processing (beam forming, echo cancelling, the direction a sound comes from). The wake word and speech still work | That stage is floating-point signal processing, the slowest kind of code to emulate: its one thread needs more than two host cores at real time, which alone forces time scale 4. In an emulator it has little to work on anyway (see the microphones above) |
 | `/etc/ntp.conf` | Time servers removed, when the time scale is not 1 | See Time above |
 | `/etc/X11/xorg.conf` | Driver `modesetting` instead of `nvidia`; the vendor's GLX extension disabled; no screen rotation | See GPU above |
 | `/usr/local/etc/jibo-system-manager.json` | Also: the skill runtime is started through a wrapper that adds `--use-gl=osmesa` | See OpenGL above |

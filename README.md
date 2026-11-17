@@ -39,9 +39,9 @@ the profile name, here `phoenix`) run the gate checks.
 
 Things to know:
 
-- **The robot runs in slow motion, four times slower than real time by default.** Emulated
-  processors are several times slower than the robot's, and its software has to keep up with
-  its own clock. All services are up about seven minutes after `start`; the very first boot of
+- **The robot runs in slow motion: twice slower than real time in the Phoenix profile.**
+  Emulated processors are several times slower than the robot's, and its software has to keep
+  up with its own clock. All services are up about five minutes after `start`; the very first boot of
   a new disk takes longer, because the robot checks and grows its filesystems.
   [docs/DEVIATIONS.md](docs/DEVIATIONS.md) explains, and lists every other difference from a
   real robot.

@@ -1,0 +1,56 @@
+The robot's microphone converter and speaker amplifier are stood in for by loopback sound
+cards. A loopback card has mixer controls of its own, and the first of them sets the speed of
+its capture side. The robot's start-up scripts set the real chips' controls by number
+(/root/InAudioSetup.sh: "cset numid=1 1"), which on a loopback card lands on that speed control
+and makes the microphones run a quarter too fast. With "controls=0" a loopback card has no
+mixer controls, so those numbers address nothing, as on any card without them.
+
+--- a/sound/drivers/aloop.c
++++ b/sound/drivers/aloop.c
+@@ -54,6 +54,7 @@
+ static bool enable[SNDRV_CARDS] = {1, [1 ... (SNDRV_CARDS - 1)] = 0};
+ static int pcm_substreams[SNDRV_CARDS] = {[0 ... (SNDRV_CARDS - 1)] = 8};
+ static int pcm_notify[SNDRV_CARDS];
++static bool controls[SNDRV_CARDS] = {[0 ... (SNDRV_CARDS - 1)] = 1};
+ 
+ module_param_array(index, int, NULL, 0444);
+ MODULE_PARM_DESC(index, "Index value for loopback soundcard.");
+@@ -65,6 +66,8 @@
+ MODULE_PARM_DESC(pcm_substreams, "PCM substreams # (1-8) for loopback driver.");
+ module_param_array(pcm_notify, int, NULL, 0444);
+ MODULE_PARM_DESC(pcm_notify, "Break capture when PCM format/rate/channels changes.");
++module_param_array(controls, bool, NULL, 0444);
++MODULE_PARM_DESC(controls, "Create the loopback's own mixer controls on this soundcard.");
+ 
+ #define NO_PITCH 100000
+ 
+@@ -1001,7 +1004,8 @@
+ }
+ };
+ 
+-static int loopback_mixer_new(struct loopback *loopback, int notify)
++static int loopback_mixer_new(struct loopback *loopback, int notify,
++			      bool with_controls)
+ {
+ 	struct snd_card *card = loopback->card;
+ 	struct snd_pcm *pcm;
+@@ -1021,7 +1025,8 @@
+ 			setup->format = SNDRV_PCM_FORMAT_S16_LE;
+ 			setup->rate = 48000;
+ 			setup->channels = 2;
+-			for (idx = 0; idx < ARRAY_SIZE(loopback_controls);
++			for (idx = 0; with_controls &&
++				      idx < ARRAY_SIZE(loopback_controls);
+ 									idx++) {
+ 				kctl = snd_ctl_new1(&loopback_controls[idx],
+ 						    loopback);
+@@ -1162,7 +1167,8 @@
+ 	err = loopback_pcm_new(loopback, 1, pcm_substreams[dev]);
+ 	if (err < 0)
+ 		goto __nodev;
+-	err = loopback_mixer_new(loopback, pcm_notify[dev] ? 1 : 0);
++	err = loopback_mixer_new(loopback, pcm_notify[dev] ? 1 : 0,
++				 controls[dev]);
+ 	if (err < 0)
+ 		goto __nodev;
+ 	loopback_proc_new(loopback, 0);
