@@ -92,6 +92,7 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Software OpenGL | `gl/` | Builds Mesa's off-screen renderer for the skill runtime |
 | Built-in page | `web/` | The robot's screen and body in a browser, served by the bridge. `gl-robot.js` is the script that reports a skill's WebGL calls from inside the robot; `gl.js` carries them out in the page |
 | WebGL forwarding | `bridge/gl.py`, `bridge/gl_state.py`, `bridge/ws.py` | Puts the reporting script into the skill's pages, passes the calls to the browsers, and keeps what each context holds so a browser can join at any time |
+| QEMU | `qemu/` | QEMU 8.2.2 from its pinned source with one patch (counters, and the global lock left out where it only made the virtual processors wait), built by `qemu/build.sh`; the launcher uses it when it exists |
 | Init and guest agent | `vhw/init.c` | Runs before the robot's init: names devices, mounts configuration overrides and added files, creates the input devices, serves a root shell, and carries out the bridge's requests inside the robot |
 | Configuration overrides | `robotemu/overrides.py` | The few settings an emulator must change and the files it must add, computed from the emulator's disk at each start |
 | Bridge | `bridge/` | On the host: emulated motor boards, the inertial sensor's reading, sound, screen, touch, the browser's API, command execution in the guest, and the gateway to the profile's cloud |
@@ -104,9 +105,10 @@ The emulated processors are several times slower than the robot's, and this mach
 at most four. The robot's software has work that must keep up with real time, so our kernel can
 let the robot's clock run slower than ours (`vhw.timescale=N`, `kernel/patches/timescale.patch`).
 The bridge keeps the emulated hardware on the same slowed clock. The default is 4; the
-Phoenix profile uses 2, which works once the audio service's speech enhancement is off
-(`"audio": {"speech_enhancement": false}` in the profile; see [DEVIATIONS.md](DEVIATIONS.md)).
-At real time the robot's processors are only a quarter idle with nothing running on top.
+Phoenix profile uses 1, real time, which works with our own build of QEMU and with the audio
+service's speech enhancement off (`"audio": {"speech_enhancement": false}` in the profile; see
+[DEVIATIONS.md](DEVIATIONS.md)). At real time the robot's processors are about half idle at rest
+with our QEMU, and a fifth idle with the distribution's. [PERFORMANCE.md](PERFORMANCE.md) says why.
 
 ### Guest agent protocol
 

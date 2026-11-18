@@ -29,7 +29,7 @@
       "/opt/jibo/Jibo/Skills/oobe-config/node_modules/@jibo/jibo-server-client/lib/http/phoenix-ca.pem"
     ]
   },
-  "timescale": 2,
+  "timescale": 1,
   "audio": {
     "speech_enhancement": false
   }

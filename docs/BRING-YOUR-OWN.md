@@ -5,7 +5,7 @@ profile obtains a robot image, or you supply one.
 
 | Input | Where it comes from | In this repository |
 |---|---|---|
-| QEMU, Linux 3.10.104 source, ARM cross compiler, zig, make; Mesa and zlib sources and two Python build modules for the software OpenGL library | `scripts/setup` downloads them from their public homes. Every file is pinned by URL and SHA-256 in `setup/sources.lock.json`. | pins only |
+| QEMU (the distribution's build, and the source of ours with the packages to build it), Linux 3.10.104 source, ARM cross compiler, zig, make, `perf`; Mesa and zlib sources and two Python build modules for the software OpenGL library | `scripts/setup` downloads them from their public homes. Every file is pinned by URL and SHA-256 in `setup/sources.lock.json`. | pins only |
 | A robot OS image, one of: | | |
 | · Phoenix OS full-flash image | `scripts/fetch-image phoenix` downloads it from the Phoenix service after you confirm. Pinned by SHA-256. | pins only |
 | · A partition backup set of your own robot | You supply it (planned: `scripts/import-backup`). | never |

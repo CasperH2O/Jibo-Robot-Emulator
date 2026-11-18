@@ -10,8 +10,9 @@ screen and touch become stubs that connect to a browser page.
 stack drives emulated motor boards, and it speaks and hears its wake word through a page in
 your browser. Registered with a cloud of your choosing, its main skill shows Jibo's eye, which
 your browser draws from the skill's own WebGL calls, and it answers a spoken question (phases
-P0 to P3 have passed). It runs in slow motion, twice slower than real time; getting to real
-time is the next goal ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+P0 to P3 have passed). It runs in real time at rest, on a laptop, with our own build of QEMU;
+what it says, though, stutters unless you give it twice the time
+([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
 
 This repository contains **no robot software**. You download a community OS image or bring a
 backup of your own robot; see [docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md). It also ships
@@ -24,6 +25,7 @@ On x86-64 Linux or WSL2 (Debian/Ubuntu), with Python 3.11+, `curl`, `e2fsprogs` 
 ```sh
 scripts/setup                 # fetch pinned QEMU, kernel source and compilers into data/ (no root)
 kernel/build.sh               # build the guest kernel (a few minutes)
+qemu/build.sh                 # build our QEMU (under two minutes; the robot runs twice as fast on it)
 gl/build.sh                   # build the software OpenGL library for the skill runtime (a few minutes)
 scripts/fetch-image phoenix   # download the Phoenix OS image (800 MB), verify, unpack
 scripts/build-disk phoenix    # a factory-fresh virtual robot disk
@@ -41,9 +43,13 @@ and sound. `smoke/p0-boot.py`, `p1-services.py`, `p2-screen.py`, `p2-forwarding.
 
 Things to know:
 
-- **The robot runs in slow motion: twice slower than real time in the Phoenix profile.**
+- **The robot runs in real time in the Phoenix profile, if you built our QEMU** (`qemu/build.sh`):
+  half of its processor time is free at rest. Its speech synthesis does not quite keep up while
+  the rest of the robot is busy, and the host's other activity makes that worse; for a robot that
+  talks, and with the distribution's QEMU, set `"timescale": 2` in the profile (the robot's clock
+  then runs slower than yours and everything takes twice as long).
   Emulated processors are several times slower than the robot's, and its software has to keep
-  up with its own clock. All services are up about five minutes after `start`; the very first boot of
+  up with its own clock. All services are up about six minutes after `start`; the very first boot of
   a new disk takes longer, because the robot checks and grows its filesystems.
   [docs/DEVIATIONS.md](docs/DEVIATIONS.md) explains, and lists every other difference from a
   real robot.

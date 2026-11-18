@@ -7,7 +7,7 @@ adds a line here in the same commit.
 
 | Real robot | Virtual robot | Why |
 |---|---|---|
-| Runs in real time | The robot's clock runs **slower than ours** (`vhw.timescale`): 2 times in the Phoenix profile, 4 times when a profile does not say. Everything the robot does takes that many times as long to watch; inside the robot nothing is different | The emulated processors are several times slower than the robot's, and there can be at most four. Software that must keep up with real time (audio above all) otherwise falls behind, and services miss their start-up windows. Set `"timescale"` in a profile, or `ROBOTEMU_TIMESCALE`, to change it. Time scale 2 needs speech enhancement switched off (see Configuration); with it on, use 4 |
+| Runs in real time | **Real time** in the Phoenix profile (`"timescale": 1`). The robot's clock can be made to run slower than ours (`vhw.timescale`, a kernel patch): set `"timescale"` in a profile, or `ROBOTEMU_TIMESCALE`; a profile that does not say gets 4 | The emulated processors are several times slower than the robot's, and there can be at most four. With our own build of QEMU (see Emulator below) four of them keep up with the robot's services in real time, about half idle at rest, once the audio service's speech enhancement is off (see Configuration). They do **not** keep up with the speech service when the robot is also busy: its sentences come out stretched by half and with pauses in them, and how much depends on what else the host is doing ([PERFORMANCE.md](PERFORMANCE.md)). A robot that talks needs `"timescale": 2`. With the distribution's QEMU real time leaves a fifth idle at rest, which is not enough for anything: use 2, or 4 with speech enhancement on |
 | Sets its clock from internet time servers | The time servers are removed from `/etc/ntp.conf` when the time scale is not 1 | They would keep correcting a clock that runs slow on purpose |
 
 ## Machine and kernel
@@ -25,6 +25,13 @@ adds a line here in the same commit.
 | Hardware watchdog | The kernel's software watchdog | |
 | GPU, panel mounted on its side, vendor X driver with rotation | No GPU. A display controller without a display (`kernel/stubs/vhw-display.c`), 1280×720 upright, on the kernel's generic mode-setting interface; the robot's X server drives it with its generic driver | The vendor driver needs the vendor's hardware |
 | OpenGL on the GPU | The skill runtime draws with a software renderer (Mesa's off-screen library, built by `gl/build.sh`), many times slower. The vendor's GL extension is not loaded into the X server. While a browser is showing the robot, the skill's WebGL is drawn in that browser instead; see Skill runtime below | No GPU |
+
+## Emulator
+
+| Real robot | Virtual robot | Why |
+|---|---|---|
+| Cortex-A15 cores with a hardware counter and event monitor | QEMU 8.2.2 emulating a Cortex-A15, built from the pinned source with our patch (`qemu/build.sh`, `qemu/patches/0001-robot-emu-speed.patch`). The distribution's build of the same version runs the robot too, about half as fast | Speed. The patch changes no behaviour the robot can observe: QEMU's global lock is no longer taken for reads of the timer counter, for system calls and aborts, for the robot's own interrupt lines, and for the monitor's hooks at a change of exception level while no counter is enabled (the hooks only bring counters up to date, which count nothing then). A processor that has no lock to wait for runs the same instructions; it just waits less. `RV_BQL_ALL=1` in QEMU's environment puts the lock back in all those places |
+| none | The monitor command `info jit` also prints counters per virtual processor, and which places in QEMU took the global lock | For measuring (`tools/rvmeasure.py`) |
 
 ## Emulated hardware
 
