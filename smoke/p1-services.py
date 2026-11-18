@@ -116,7 +116,9 @@ def main():
                        * 2 * math.pi for dof in SWING}
 
     reply, travelled = swing_once()
-    if max(travelled.values()) < 0.1:  # the robot was still busy with something else: once more
+    if any(travelled[dof] < 1.6 * angle for dof, angle in SWING.items()):
+        # The robot was still busy with something else (right after start-up the expression
+        # service is slow to begin an animation, and the window is only twice its length): once more.
         settle()
         reply, travelled = swing_once()
     check('the expression service accepts and plays an animation', reply.get('playResult') == 'OK', reply.get('playResult'))
