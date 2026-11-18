@@ -16,7 +16,11 @@ from pathlib import Path
 from . import cloud, disk, initramfs, overrides
 from .paths import REPO, SYSTEM
 
-QEMU = SYSTEM / 'host/usr/bin/qemu-system-arm'
+# Our own build of QEMU (qemu/build.sh), when there is one: it runs the robot about twice as fast
+# as the distribution's. ROBOTEMU_QEMU names another build, for experiments.
+OWN_QEMU = SYSTEM / 'qemu/build/qemu-system-arm'
+QEMU = Path(os.environ.get('ROBOTEMU_QEMU') or (OWN_QEMU if OWN_QEMU.exists()
+                                               else SYSTEM / 'host/usr/bin/qemu-system-arm'))
 QEMU_LIBS = SYSTEM / 'host/usr/lib/x86_64-linux-gnu'
 BOOT = SYSTEM / 'kernel/arch/arm/boot'
 GUEST_ADDRESS = '172.24.84.101'  # the robot's own static eth0 address
@@ -171,7 +175,9 @@ class Emulator:
             (self.run / 'cloud.json').touch(mode=0o600)
             (self.run / 'cloud.json').write_text(json.dumps(gateway) + '\n')
         argv = self.argv()
-        env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.run), 'LANG': 'C', 'LD_LIBRARY_PATH': str(QEMU_LIBS)}
+        env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.run), 'LANG': 'C', 'LD_LIBRARY_PATH': str(QEMU_LIBS),
+               # RV_* settings of our own QEMU build (qemu/patches), for experiments
+               **{k: v for k, v in os.environ.items() if k.startswith('RV_')}}
         with (self.run / 'qemu.log').open('ab') as log:
             process = subprocess.Popen(argv, env=env, cwd=self.run, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=log, start_new_session=True)

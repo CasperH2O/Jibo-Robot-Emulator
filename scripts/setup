@@ -6,7 +6,10 @@
 
 Kinds in the lock file: deb (QEMU, make and their libraries, unpacked with dpkg-deb), kernel
 (Linux source), compiler (ARM cross GCC), zig (C compiler for the kernel's host-side tools),
-gl-source (sources for gl/build.sh, which unpacks them itself).
+gl-source (sources for gl/build.sh, which unpacks them itself), qemu-source (QEMU's own source, built
+by qemu/build.sh), qemu-build (development packages for that build, unpacked into data/system/qemu/sysroot)
+qemu-wheel (pip and setuptools, which QEMU's configure step asks for) and perf-tool (the `perf`
+profiler, unpacked into data/system/perf for tools/perf.sh).
 """
 import argparse
 import json
@@ -56,6 +59,13 @@ def main():
         path = fetch(entry['name'], entry['url'], entry['sha256'])
         if entry['kind'] == 'deb':
             subprocess.run(['dpkg-deb', '-x', str(path), str(SYSTEM / 'host')], check=True)
+        elif entry['kind'] == 'perf-tool':
+            (SYSTEM / 'perf').mkdir(parents=True, exist_ok=True)
+            subprocess.run(['dpkg-deb', '-x', str(path), str(SYSTEM / 'perf')], check=True)
+        elif entry['kind'] in ('qemu-build', 'qemu-wheel'):
+            target = SYSTEM / 'qemu' / ('sysroot' if entry['kind'] == 'qemu-build' else 'whl')
+            target.mkdir(parents=True, exist_ok=True)
+            subprocess.run(['dpkg-deb', '-x', str(path), str(target)], check=True)
         elif entry['kind'] in UNPACKED and not (SYSTEM / UNPACKED[entry['kind']]).exists():
             with tarfile.open(path) as archive:
                 archive.extractall(SYSTEM, filter='data')

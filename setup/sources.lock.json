@@ -130,5 +130,101 @@
     "url": "https://files.pythonhosted.org/packages/source/M/MarkupSafe/MarkupSafe-2.0.1.tar.gz",
     "sha256": "594c67807fb16238b30c44bdf74f36c02cdf22d1c8cda91ef8a0ed8dabf5620a",
     "kind": "gl-source"
+  },
+  {
+    "name": "qemu-8.2.2.tar.xz",
+    "url": "https://download.qemu.org/qemu-8.2.2.tar.xz",
+    "sha256": "847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3",
+    "kind": "qemu-source"
+  },
+  {
+    "name": "ninja-build_1.11.1-2_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/universe/n/ninja-build/ninja-build_1.11.1-2_amd64.deb",
+    "sha256": "6a17f76a0f75586f1292f6c61a9b07fd0dec963baf6a102b17673f601c6b323a",
+    "kind": "qemu-build"
+  },
+  {
+    "name": "pkgconf-bin_1.8.1-2build1_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pkgconf/pkgconf-bin_1.8.1-2build1_amd64.deb",
+    "sha256": "7a812f05ee1610154b433e2ad54f6e4163fcbb306b9fb31afe959afb2e5e1545",
+    "kind": "qemu-build"
+  },
+  {
+    "name": "libpkgconf3_1.8.1-2build1_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pkgconf/libpkgconf3_1.8.1-2build1_amd64.deb",
+    "sha256": "fc3a57e8f931ec06cb7c51acc56878f1fec247ff02a7adcab26905c2faeb2792",
+    "kind": "qemu-build"
+  },
+  {
+    "name": "libglib2.0-dev_2.80.0-6ubuntu3.10_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glib2.0/libglib2.0-dev_2.80.0-6ubuntu3.10_amd64.deb",
+    "sha256": "6d1d88d68192256603c0de05d084b8ef06ed9b16753215ec2c1ef9ef5fa15014",
+    "kind": "qemu-build"
+  },
+  {
+    "name": "libglib2.0-0t64_2.80.0-6ubuntu3.10_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glib2.0/libglib2.0-0t64_2.80.0-6ubuntu3.10_amd64.deb",
+    "sha256": "ff1b650f655b36dfe202fdbae6bb02b363c7257b6dd23e4f95ab61f716190df3",
+    "kind": "qemu-build"
+  },
+  {
+    "name": "libpcre2-dev_10.42-4ubuntu2.2_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pcre2/libpcre2-dev_10.42-4ubuntu2.2_amd64.deb",
+    "sha256": "572714fe3fbe1b49ffb4c5a483223c663a51948e0d8590add1620917326f3d21",
+    "kind": "qemu-build"
+  },
+  {
+    "name": "libffi-dev_3.4.6-1build1_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/libf/libffi/libffi-dev_3.4.6-1build1_amd64.deb",
+    "sha256": "7009959b8a3b77206325026917fb45150ac81bf6139468abc0841d5a29c8619d",
+    "kind": "qemu-build"
+  },
+  {
+    "name": "zlib1g-dev_1.3.dfsg-3.1ubuntu2.3_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/z/zlib/zlib1g-dev_1.3.dfsg-3.1ubuntu2.3_amd64.deb",
+    "sha256": "419902a649e1078f24596cdf31ced9c839519828790f59888056fcdcd58e8a28",
+    "kind": "qemu-build"
+  },
+  {
+    "name": "libslirp-dev_4.7.0-1ubuntu3.1_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libslirp/libslirp-dev_4.7.0-1ubuntu3.1_amd64.deb",
+    "sha256": "5e499e161e6785abc35d03d8c70cdd6fb99581b81508c3e81a2fa33f36ca052a",
+    "kind": "qemu-build"
+  },
+  {
+    "name": "libfdt-dev_1.7.0-2build1_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/d/device-tree-compiler/libfdt-dev_1.7.0-2build1_amd64.deb",
+    "sha256": "df6cf1365c0bee7ee23433ef471be55c6b3a400fb980c655fbe78773593d9102",
+    "kind": "qemu-build"
+  },
+  {
+    "name": "libpixman-1-dev_0.42.2-1build1_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pixman/libpixman-1-dev_0.42.2-1build1_amd64.deb",
+    "sha256": "e2e8dca700dfa69f8b5f80df5ba5db2090b0cd5cd497a4351e82f5ada5dc94e8",
+    "kind": "qemu-build"
+  },
+  {
+    "name": "python3-pip-whl_24.0+dfsg-1ubuntu1.3_all.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/universe/p/python-pip/python3-pip-whl_24.0%2bdfsg-1ubuntu1.3_all.deb",
+    "sha256": "4b7c50db8f261b208c1d9cde8db148c1f682cc516957b986ada5088cfcee1359",
+    "kind": "qemu-wheel"
+  },
+  {
+    "name": "python3-setuptools-whl_68.1.2-2ubuntu1.2_all.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/universe/s/setuptools/python3-setuptools-whl_68.1.2-2ubuntu1.2_all.deb",
+    "sha256": "edfa94cc1f6a33af99cfaf6ebfe35dbcd9c4bdd8555b90c0d8e78479faf5c8f0",
+    "kind": "qemu-wheel"
+  },
+  {
+    "name": "linux-tools-6.8.0-71_6.8.0-71.71_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-tools-6.8.0-71_6.8.0-71.71_amd64.deb",
+    "sha256": "948333376ce9b9ea978ade87b1a39fe106260c4903e5629d4d80964c228ecc44",
+    "kind": "perf-tool"
+  },
+  {
+    "name": "libtraceevent1_1.8.2-1ubuntu2.1_amd64.deb",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/libt/libtraceevent/libtraceevent1_1.8.2-1ubuntu2.1_amd64.deb",
+    "sha256": "fb03496824a22ffb70c67a92a66c4e369bbbefc934078a1fecda564364793d56",
+    "kind": "perf-tool"
   }
 ]
