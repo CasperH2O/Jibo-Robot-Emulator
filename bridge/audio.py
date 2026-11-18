@@ -75,12 +75,18 @@ class Audio:
             sound = await self.heard.get()
             try:
                 job = self.agent.start(PLAY, with_input=True)
+                loop = asyncio.get_running_loop()
+                due = loop.time()
                 while True:
                     # A little silence after the last word lets the robot hear that it ended.
                     sound += bytes(MIC_RATE * MIC_CHANNELS * 2 // 2) if self.heard.empty() else b''
                     for offset in range(0, len(sound), chunk):
                         job.feed(sound[offset:offset + chunk])
-                        await asyncio.sleep(pace)
+                        # By the clock, not by sleeping a fixed time per chunk: each sleep
+                        # overshoots a little, and at time scale 1 the sound then arrived
+                        # slower than the robot plays it, which broke up what it heard.
+                        due += pace
+                        await asyncio.sleep(max(0.0, due - loop.time()))
                     if self.heard.empty():
                         break
                     sound = self.heard.get_nowait()

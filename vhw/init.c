@@ -443,7 +443,12 @@ static void agent_feed(const char *id, const char *hex)
 static void agent_job_output(int port, struct job *job)
 {
 	static const char digits[] = "0123456789abcdef";
-	unsigned char data[256];
+	/*
+	 * Output goes to the host in lines of hex. The speaker recording is 192 KB a second, even in
+	 * silence: sent 256 bytes at a time that was 750 lines a second, each a read, a write and a
+	 * wake-up of the host, and more than a fifth of a processor of the robot's.
+	 */
+	unsigned char data[4096];
 	char line[40 + 2 * sizeof data], *at;
 	ssize_t n = read(job->out, data, sizeof data), i;
 	int status = 0;
