@@ -8,6 +8,11 @@ from . import emulator
 from .ws import WebSocket
 
 HOST = '127.0.0.1'
+# Registered by a robot that has started completely (the skill runtime's own records come
+# with the screen).
+STARTED = {'audio', 'body', 'expression', 'identity', 'jetstream', 'lps', 'media', 'media-manager',
+           'secure-transfer', 'server', 'skills-service', 'system-manager',
+           'system-monitoring-service', 'tts'}
 
 
 def registry():

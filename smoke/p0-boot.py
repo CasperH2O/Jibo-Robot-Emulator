@@ -4,7 +4,8 @@
     smoke/p0-boot.py <profile>
 
 Boots the virtual robot (it must be stopped), checks the gate, measures boot time and idle
-CPU, shuts it down again and writes the numbers to data/robots/<profile>/run/p0-boot.json.
+CPU, waits until every service has started, shuts the robot down again and writes the numbers
+to data/robots/<profile>/run/p0-boot.json.
 Exit status 0 means every check passed.
 """
 import json
@@ -14,9 +15,10 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from robotemu import image, emulator  # noqa: E402
+from robotemu import image, services, emulator  # noqa: E402
 
 BOOT_TIMEOUT = 900  # the first boot of a fresh disk resizes its filesystems
+STARTED_TIMEOUT = 900  # for every service, after the system manager; then the stop is tried anyway
 checks = []
 
 
@@ -90,6 +92,22 @@ def main():
     cpu = (cpu_seconds(pid) - before) / (time.monotonic() - t0)
     times['host_cpu_cores_after_boot'] = round(cpu, 2)
     print(f'info  QEMU used {cpu:.2f} host cores over 30 s (system manager still cycling through services)')
+
+    # A robot told to shut down while its system manager is still launching services may never
+    # finish, so the stop waits for the end of start-up.
+    deadline = time.monotonic() + STARTED_TIMEOUT * machine.timescale
+    names = set()
+    while time.monotonic() < deadline:
+        names = set(services.registry() or [])
+        if services.STARTED <= names:
+            times['all_services_s'] = round(time.monotonic() - started, 1)
+            break
+        time.sleep(5)
+    if services.STARTED <= names:
+        print(f"info  every service registered after {times['all_services_s']} s; shutting down")
+    else:
+        print('info  not every service registered (missing: '
+              + ', '.join(sorted(services.STARTED - names)) + '); shutting down anyway')
 
     t0 = time.monotonic()
     how = machine.stop()

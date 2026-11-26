@@ -23,11 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from robotemu import image, services, emulator  # noqa: E402
 
 BOOT_TIMEOUT = 1500  # seconds of our time; the robot's own clock may run several times slower
-# Registered by a robot that has started completely (the skill runtime's own records come
-# with the screen, in P2).
-EXPECTED = {'audio', 'body', 'expression', 'identity', 'jetstream', 'lps', 'media', 'media-manager',
-            'secure-transfer', 'server', 'skills-service', 'system-manager',
-            'system-monitoring-service', 'tts'}
+EXPECTED = services.STARTED
 SWING = {'topSection_r': 0.6, 'middleSection_r': 0.4, 'bottomSection_r': 0.5}  # radians
 BOARD_OF = {'topSection_r': 'neck', 'middleSection_r': 'torso', 'bottomSection_r': 'pelvis'}
 checks = []
