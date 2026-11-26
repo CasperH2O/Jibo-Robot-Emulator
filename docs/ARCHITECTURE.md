@@ -78,7 +78,7 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Screen | The generic mode-setting interface, 1280×720 | `kernel/stubs/vhw-display.c`; the host reads the picture from guest memory (`bridge/screen.py`) | The real picture | Works (P2) |
 | GPU (OpenGL) | `libosmesa.so` next to the skill runtime | Mesa's software renderer, built by `gl/build.sh`, when no browser is showing the robot | The skill's WebGL calls are carried out in the browser (`web/gl.js`) | Works: the eye at 5 to 10 frames a second in the browser; one frame every few seconds in the robot alone |
 | Touchscreen, power button | `/dev/input/event1`, `event0` through uinput | Guest agent injects events, repeating a held finger as a panel does | Clicks on the picture; a button | Works: a touch starts the robot's first-contact |
-| 2 cameras + GPU image pipeline | A capture library replacing the GPU one | Frame feed carried into the guest | Webcam | P4; until then perception runs without cameras |
+| 2 cameras + GPU image pipeline | Nothing | None: perception runs without cameras | none | Set aside: the image pipeline is robot code that needs the graphics processor |
 | Wi-Fi | `eth0` on QEMU's user network | none | none | Works (P0) |
 | Bootloader, A/B slots | Direct kernel boot | Launcher picks the root partition per boot | none | P6 |
 | Cloud | Its usual host names, over TLS | None in this repository. When a profile maps the names to servers of yours, a gateway in the bridge (`bridge/cloud.py`) carries the connections there | none | Works: the robot's services reach a local Phoenix and the main skill shows the eye |

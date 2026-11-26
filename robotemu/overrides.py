@@ -51,8 +51,8 @@ def _identity(config, _profile, _timescale):
 
 @_json
 def _perception(config, _profile, _timescale):
-    # The cameras' image pipeline also runs on the graphics processor. Until the emulator has a
-    # camera of its own, perception takes frames from its built-in player, which is idle.
+    # The cameras' image pipeline also runs on the graphics processor. The emulator has no camera,
+    # so perception takes frames from its built-in player, which is idle.
     config['CaptureSubsystem']['player'] = True
     return config
 

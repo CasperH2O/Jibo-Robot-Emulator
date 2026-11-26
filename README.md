@@ -3,8 +3,8 @@
 Boot Jibo's real robot software in an emulator, with a browser as its body.
 
 The robot's actual OS image boots under QEMU with its own init, system manager, services and
-skill runtime. Only the hardware is replaced: motor boards, microphones, speaker, cameras,
-screen and touch become stubs that connect to a browser page.
+skill runtime. Only the hardware is replaced: motor boards, microphones, speaker, screen and
+touch become stubs that connect to a browser page. It has no cameras yet: the robot is blind.
 
 **Status: early.** The robot's own init boots, all its native services start, its real motion
 stack drives emulated motor boards, and it speaks and hears its wake word through a page in
