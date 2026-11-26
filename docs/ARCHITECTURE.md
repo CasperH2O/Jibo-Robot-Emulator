@@ -87,7 +87,7 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 
 | Piece | Where | What it does |
 |---|---|---|
-| Launcher | `robotemu/`, `scripts/` | Fetches and unpacks an image, builds the disk, starts and stops QEMU and the bridge |
+| Launcher | `robotemu/`, `scripts/` | Fetches and unpacks an image, builds the disk, starts and stops QEMU and the bridge (a stop waits for the end of the robot's start-up), keeps and restores snapshots of the disk, installs and starts skills through the robot's system manager |
 | Kernel | `kernel/` | Upstream 3.10.104 configuration, two stand-in drivers (`stubs/`), five small patches (`patches/`) |
 | Software OpenGL | `gl/` | Builds Mesa's off-screen renderer for the skill runtime |
 | Built-in page | `web/` | The robot's screen and body in a browser, served by the bridge. `gl-robot.js` is the script that reports a skill's WebGL calls from inside the robot; `gl.js` carries them out in the page |
@@ -140,7 +140,7 @@ Who may use it: the bridge listens on this machine only, but every page open in 
 here can send it requests, so it looks at where a request comes from (`who_asks` in
 `bridge/__main__.py`). Tools without a browser and the built-in page may use everything. A
 page served from another port on this machine (a simulator, say) may use everything except
-the three requests that act inside the robot (`/exec`, `/gl/eval`, `/override`), and gets the
+the four requests that act inside the robot (`/exec`, `/put`, `/gl/eval`, `/override`), and gets the
 headers that let it read the answers. A page from anywhere else, or a request for a name
 that merely resolves to this machine, gets 403.
 
@@ -165,6 +165,7 @@ that merely resolves to this machine, gets 403.
 | `GET /gl/robot` (WebSocket) | For the script in the skill's page: it sends the batches |
 | `POST /gl/eval` | For tooling: evaluates the body as JavaScript in the skill's page; the debugging protocol's reply as JSON |
 | `POST /exec?timeout=S` | For tooling: runs the body as a shell command in the guest as root; JSON `status` and `output` |
+| `POST /put?path=P` | For tooling: the body becomes the file P in the guest (an absolute path), written as root |
 
 Sound follows the robot's clock. With the time scale at 2, a sentence the robot speaks for
 two seconds arrives over four; the built-in page collects it until the robot pauses and

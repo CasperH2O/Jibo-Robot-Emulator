@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>robot-emulator hello</title>
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(0, 128, 255); }
+  p { margin: 0; padding-top: 300px; text-align: center; font: 64px sans-serif; color: white; }
+</style>
+<p>hello from a skill</p>
+<script>
+  // The skill runtime keeps a skill's window hidden until its page says it has started. A
+  // real skill says so through the robot's own library when its initialisation is done.
+  require('electron').ipcRenderer.send('init-done');
+</script>

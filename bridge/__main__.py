@@ -12,6 +12,7 @@ sensor's reading in step with the body's pose, and serves on http://127.0.0.1:<p
     GET  /screen/pixel?x=&y=      the colour of one point of the picture
     GET  /screen/rate?seconds=N   how often the picture changes, measured over N seconds
     POST /exec       run the request body as a shell command in the guest; JSON result
+    POST /put?path=  the request body becomes that file in the guest
     POST /touch?x=&y=   a finger touches the screen there, or moves there
     POST /release       the finger lifts
     POST /power?down=1  the power key goes down (1) or up (0)
@@ -272,7 +273,7 @@ def head_pads(ports, model):
 
 
 LOCAL_NAMES = ('127.0.0.1', 'localhost', '[::1]')
-TOOLING = ('/exec', '/gl/eval', '/override')  # these act inside the robot; see who_asks()
+TOOLING = ('/exec', '/put', '/gl/eval', '/override')  # these act inside the robot; see who_asks()
 
 
 def who_asks(path, headers):
@@ -394,6 +395,21 @@ async def serve_http(ports, agent, screen, audio, model, base, gateway, forwarde
             except asyncio.TimeoutError:
                 status, body = '504 Gateway Timeout', {'error': 'The guest did not finish the command in time'}
             except (ConnectionError, ValueError) as error:
+                status, body = '503 Service Unavailable', {'error': str(error)}
+        elif path == '/put' and method == b'POST':
+            # For tooling: the body becomes the file `path` in the robot.
+            target = query['path']
+            if not target.startswith('/') or any(c in target for c in '\'"\\\n$`'):
+                raise ValueError('path: an absolute path without quotes')
+            try:
+                job = agent.start(f"cat > '{target}'", with_input=True)
+                job.feed(content)
+                job.shut()
+                code = await asyncio.wait_for(job.done, float(query.get('timeout', 120)))
+                body = {'status': code, 'bytes': len(content)}
+            except asyncio.TimeoutError:
+                status, body = '504 Gateway Timeout', {'error': 'The guest did not take the file in time'}
+            except ConnectionError as error:
                 status, body = '503 Service Unavailable', {'error': str(error)}
         elif path == '/touch' and method == b'POST':
             # A finger on the screen at x, y (pixels from the top left); /release lifts it.

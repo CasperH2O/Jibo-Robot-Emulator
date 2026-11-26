@@ -33,15 +33,23 @@ scripts/emu phoenix start      # boot, and start the host bridge (emulated motor
 scripts/emu phoenix console    # watch the robot's own init (Ctrl-] leaves)
 scripts/emu phoenix exec 'ps'  # run a command in the robot as root
 scripts/emu phoenix shell      # interactive root shell (Ctrl-] leaves)
-scripts/emu phoenix stop
+scripts/emu phoenix stop       # a clean shutdown; it waits for a robot that is still starting up
 ```
+
+Once it is stopped, `scripts/emu phoenix snapshot fresh` keeps the disk as it is, and
+`scripts/emu phoenix restore fresh` puts it back later (`snapshots` lists them, `forget` deletes
+one): a snapshot taken right after `build-disk` is a factory reset in half a minute. On a
+running robot in a developer mode, `scripts/emu phoenix install <directory>` puts a skill on it,
+`launch <name>` and `terminate <name>` start and end one, `skills` lists them, `uninstall
+<name>` removes one.
 
 Then open **http://127.0.0.1:8290/** for the robot's screen, light ring, joint angles, touch
 and sound, and to handle the robot: touch its head, tip, turn, lift or drop it, take it off its
 charger. `smoke/p0-boot.py`, `p1-services.py`, `p2-screen.py`, `p2-forwarding.py` and
 `p3-body.py` (each with the profile name, here `phoenix`) run the gate checks on a robot,
 `smoke/realtime.py` checks that it speaks, moves and listens at once without falling behind,
-`smoke/handling.py` that it notices being turned, tipped, dropped, touched and unplugged, and
+`smoke/handling.py` that it notices being turned, tipped, dropped, touched and unplugged,
+`smoke/skill-install.py` that a skill can be installed, started and removed, and
 `smoke/fp-equal.py` that our QEMU's shorter floating-point arithmetic changes no result;
 `smoke/cloud-gateway.py` and `smoke/gl-state.py` need no robot.
 

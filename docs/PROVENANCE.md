@@ -90,6 +90,10 @@ by feeding the robot's unmodified software an input and reading its own output.
 | The face identifier `deepid` needs the graphics processor; `resnetfaceid` does not | `robotemu/overrides.py` | Experiment: the identity service stops with a CUDA error, and starts with the other identifier |
 | Perception starts without cameras when `CaptureSubsystem.player` is true | `robotemu/overrides.py` | Experiment. Image: the key is in `jibo-lps-service.json` |
 | The system manager waits `startup_timeout` for each service before starting the next | `robotemu/overrides.py` | Experiment. Image: `jibo-system-manager.json` |
+| The system manager answers `GET /service/list` on port 8585 with its services (`name`, `enabled`, `running`), and only once it is not in the middle of starting them; a shutdown asked for before that is not acted on until the service it waits for reports or times out | `robotemu/emulator.py` (`started`, `stop`) | Image: the request is the one its own web console makes (`/usr/local/var/www/system`). Experiment: asked 8 s after power-on, the answer comes when the last service is up, and a shutdown then takes a minute; asked for the moment the last service registers, a shutdown hung for the three minutes we gave it |
+| `GET /skill/list`, and `POST /skill/launch` and `/skill/terminate` with a skill's name | `robotemu/emulator.py` | Image: the same web console. Experiment (`smoke/skill-install.py`) |
+| A developer's skills live in `/opt/jibo/Skills`, one directory each with a `package.json` (`name`, `version`, `jibo.main`), owned by the user `jibo-skill` | `robotemu/emulator.py` (`install`) | Image: `skill.path.devs` in `jibo-system-manager.json`; the skills that come with the image. Experiment: a directory put there is listed at once |
+| The skill runtime shows a skill's window when its page sends it `init-done` | `smoke/hello-skill` | Image: `/usr/local/bin/jibo-ssm/lib/skills-main-process.js`. Experiment: without it the page loads and stays hidden |
 
 ## Cloud
 

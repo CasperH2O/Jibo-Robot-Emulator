@@ -93,8 +93,8 @@ def main():
     times['host_cpu_cores_after_boot'] = round(cpu, 2)
     print(f'info  QEMU used {cpu:.2f} host cores over 30 s (system manager still cycling through services)')
 
-    # A robot told to shut down while its system manager is still launching services may never
-    # finish, so the stop waits for the end of start-up.
+    # The launcher's stop waits for the end of start-up itself (a system manager that is still
+    # starting services does not act on a shutdown); the time to every service is measured here.
     deadline = time.monotonic() + STARTED_TIMEOUT * machine.timescale
     names = set()
     while time.monotonic() < deadline:

@@ -1,0 +1,6 @@
+{
+  "name": "robot-emu-hello",
+  "version": "0.0.1",
+  "description": "The smallest skill: one page that paints the screen. Used by smoke/skill-install.py.",
+  "jibo": {"main": "index.html"}
+}

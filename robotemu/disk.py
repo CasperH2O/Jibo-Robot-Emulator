@@ -5,9 +5,12 @@ unchanged, except var: it is per-robot state, and the profile seeds it the way f
 setup would (see docs/DEVIATIONS.md).
 """
 import json
+import os
+import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from . import image
@@ -139,3 +142,80 @@ def build(profile, force=False):
         'profile': profile['name'], 'image': profile['image']['id'], 'mode': profile['mode'],
         'partitions': layout}, indent=2) + '\n')
     return disk_path
+
+
+# -- snapshots: copies of a virtual robot's whole disk, to go back to ---------------------------
+def _copy_disk(source, target):
+    """Copy a disk file, leaving out the stretches nothing was ever written to (most of it)."""
+    partial = target.with_name(target.name + '.part')
+    with source.open('rb') as src, partial.open('wb') as dst:
+        size = os.fstat(src.fileno()).st_size
+        dst.truncate(size)
+        at = 0
+        while at < size:
+            try:
+                at = os.lseek(src.fileno(), at, os.SEEK_DATA)
+            except OSError:  # no more data: the rest is a hole
+                break
+            end = os.lseek(src.fileno(), at, os.SEEK_HOLE)
+            src.seek(at)
+            dst.seek(at)
+            while at < end:
+                block = src.read(min(8 * MIB, end - at))
+                if not block:
+                    break
+                dst.write(block)
+                at += len(block)
+    partial.replace(target)
+
+
+def _snapshot(profile, name):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', name or ''):
+        raise SystemExit('A snapshot name is letters, digits, dots, dashes and underscores.')
+    return vm_dir(profile) / 'snapshots' / f'{name}.img'
+
+
+def snapshot(profile, name, force=False):
+    """Keep the disk as it is now under a name. The robot must be stopped."""
+    source, target = vm_dir(profile) / 'disk.img', _snapshot(profile, name)
+    if not source.exists():
+        raise SystemExit(f"No disk yet: run scripts/build-disk {profile['name']}")
+    if target.exists() and not force:
+        raise SystemExit(f'There is a snapshot {name!r} already; pass --force to replace it.')
+    target.parent.mkdir(exist_ok=True)
+    _copy_disk(source, target)
+    target.with_suffix('.json').write_text(json.dumps(
+        {'name': name, 'taken': time.strftime('%Y-%m-%d %H:%M:%S'),
+         'image': json.loads((vm_dir(profile) / 'disk.json').read_text()).get('image')}, indent=2) + '\n')
+    return target
+
+
+def restore(profile, name):
+    """Put the disk back as it was when the snapshot was taken; what it holds now is lost."""
+    source = _snapshot(profile, name)
+    if not source.exists():
+        raise SystemExit(f'No snapshot {name!r}; scripts/emu {profile["name"]} snapshots lists them.')
+    _copy_disk(source, vm_dir(profile) / 'disk.img')
+    (vm_dir(profile) / 'body.json').unlink(missing_ok=True)  # derived from the disk's image
+    return source
+
+
+def forget(profile, name):
+    target = _snapshot(profile, name)
+    if not target.exists():
+        raise SystemExit(f'No snapshot {name!r}.')
+    target.unlink()
+    target.with_suffix('.json').unlink(missing_ok=True)
+
+
+def snapshots(profile):
+    """[{name, taken, image, megabytes on the host}] of this virtual robot's snapshots."""
+    found = []
+    for path in sorted((vm_dir(profile) / 'snapshots').glob('*.img')):
+        try:
+            facts = json.loads(path.with_suffix('.json').read_text())
+        except (OSError, ValueError):
+            facts = {}
+        found.append({'name': path.stem, 'taken': facts.get('taken', '?'), 'image': facts.get('image', '?'),
+                      'megabytes': path.stat().st_blocks * 512 // MIB})
+    return found

@@ -1,15 +1,19 @@
 """Start, stop and talk to a virtual robot."""
+import io
 import json
 import os
+import re
 import select
 import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import termios
 import time
 import tty
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -36,6 +40,10 @@ def host_port(guest_port):
 
 
 BRIDGE_PORT = 8290  # the host bridge's own HTTP port (python3 -m bridge)
+SYSTEM_MANAGER_PORT = 8585  # the robot's system manager, which starts and stops its services
+DEVELOPER_SKILLS = '/opt/jibo/Skills'  # where the system manager looks for a developer's skills
+# How long a stop waits for a robot that is still starting up, in seconds of the robot's time.
+START_UP = 600
 
 # How many times slower than real time the virtual robot runs, when a profile does not say.
 # At 1 it runs in real time, which today's hosts cannot sustain: the emulated processors are
@@ -193,15 +201,21 @@ class Emulator:
         raise SystemExit('QEMU did not answer on its control socket')
 
     # -- the host bridge: emulated motor boards and, later, the rest of the body ------------
-    def _bridge_pid(self):
-        """The pid of this emulator's bridge process, if one is running."""
-        try:
-            pid = int((self.run / 'bridge.pid').read_text())
-            command = (f := open(f'/proc/{pid}/cmdline', 'rb')).read().split(b'\0')
-            f.close()
-        except (OSError, ValueError):
-            return None
-        return pid if b'bridge' in command and str(self.run).encode() in command else None
+    def _bridge_pids(self):
+        """The pids of the bridge processes serving this emulator: one, unless something went wrong
+        (a bridge that outlives its launcher keeps the port, and a new one cannot start)."""
+        found, run = [], self.run.resolve()
+        for entry in Path('/proc').iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                command = (entry / 'cmdline').read_bytes().split(b'\0')
+            except OSError:
+                continue
+            if (b'bridge' in command and b'-m' in command
+                    and any(Path(os.fsdecode(word)).resolve() == run for word in command if word.startswith(b'/'))):
+                found.append(int(entry.name))
+        return found
 
     def start_bridge(self):
         self.stop_bridge()
@@ -215,14 +229,66 @@ class Emulator:
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                        start_new_session=True)
         (self.run / 'bridge.pid').write_text(f'{process.pid}\n')
+        for _ in range(50):  # it is of use once it answers
+            if process.poll() is not None:
+                raise SystemExit(f'The bridge did not start; see {self.run}/bridge.log')
+            try:
+                socket.create_connection(('127.0.0.1', BRIDGE_PORT), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
         return process.pid
 
     def stop_bridge(self):
-        pid = self._bridge_pid()
-        if pid:
+        pids = self._bridge_pids()
+        for pid in pids:
             os.kill(pid, signal.SIGTERM)
+        for _ in range(50):  # the next bridge needs the port
+            if not any(Path(f'/proc/{pid}').exists() for pid in pids):
+                break
+            time.sleep(0.1)
         (self.run / 'bridge.pid').unlink(missing_ok=True)
         self._release_memory()
+
+    def started(self, patience):
+        """Whether the robot's system manager has finished starting its services: True, False
+        (it did not answer within `patience` seconds of ours: it is still at it), or None
+        (nothing answers on its port).
+
+        It answers a request for its list of services only between two rounds of looking after
+        them, and its first round ends when the last service has reported that it is up, or has
+        been given up on. Ask once and wait: it has few threads to answer with, and its own
+        services need them while they start."""
+        try:
+            with urllib.request.urlopen(f'http://127.0.0.1:{host_port(SYSTEM_MANAGER_PORT)}/service/list',
+                                        timeout=patience) as reply:
+                listed = json.load(reply)['services']
+        except TimeoutError:
+            return False
+        except urllib.error.URLError as error:
+            return False if isinstance(error.reason, TimeoutError) else None
+        except (OSError, ValueError, KeyError):
+            return None
+        return all(service['running'] for service in listed if service['enabled'])
+
+    def wait_started(self, seconds):
+        """Wait for the end of the robot's start-up, for at most `seconds` of ours; False if it
+        did not come. A robot that has booted without a system manager (a mode that runs none)
+        has nothing more to start."""
+        deadline = time.monotonic() + seconds
+        while (left := deadline - time.monotonic()) > 0:
+            state = self.started(left)
+            if state:
+                return True
+            if state is None:
+                try:  # is a system manager running, or init still on its way to starting one?
+                    absent, _ = self.execute('pgrep -x jibo-system-man >/dev/null || pgrep -x rcS >/dev/null', 20)
+                except (OSError, TimeoutError, RuntimeError, ValueError):
+                    absent = 0  # the robot does not answer yet
+                if absent:
+                    return True
+            time.sleep(2)
+        return False
 
     def stop(self, timeout=None):
         """Ask the robot's init to shut down; cut the power if it does not finish in time.
@@ -234,6 +300,10 @@ class Emulator:
             return 'not running'
         if timeout is None:
             timeout = 180 * self.timescale
+        # A system manager that is still starting its services does not act on a shutdown
+        # until the service it is waiting for has reported or been given up on, which with the
+        # emulator's longer start-up time-outs can be many minutes. So the end of start-up comes first.
+        self.wait_started(START_UP * self.timescale)
         try:
             self.execute('/sbin/poweroff', timeout=20)
         except (OSError, TimeoutError, RuntimeError, ValueError):
@@ -244,6 +314,10 @@ class Emulator:
                 self.stop_bridge()
                 return 'shut down'
             time.sleep(0.5)
+        try:  # what the robot has written goes to its disk before the power is cut
+            self.execute('sync', timeout=30)
+        except (OSError, TimeoutError, RuntimeError, ValueError):
+            pass
         return self.kill()
 
     def kill(self):
@@ -279,6 +353,72 @@ class Emulator:
             message = json.load(error).get('error', str(error))
             raise (TimeoutError if error.code == 504 else RuntimeError)(message) from None
         return result['status'], result['output']
+
+    def put(self, path, data, timeout=300):
+        """Write a file in the guest, through the host bridge and the guest agent."""
+        request = urllib.request.Request(
+            f'http://127.0.0.1:{BRIDGE_PORT}/put?path={urllib.parse.quote(path)}&timeout={timeout}',
+            data=data, method='POST')
+        try:
+            with urllib.request.urlopen(request, timeout=timeout + 10) as reply:
+                if json.load(reply)['status']:
+                    raise RuntimeError(f'The robot could not write {path}')
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(json.load(error).get('error', str(error))) from None
+
+    # -- skills ----------------------------------------------------------------------------
+    def _system_manager(self, path, body=None, timeout=60):
+        request = urllib.request.Request(f'http://127.0.0.1:{host_port(SYSTEM_MANAGER_PORT)}{path}',
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={'Content-Type': 'application/json'},
+                                         method='GET' if body is None else 'POST')
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
+            answer = reply.read()
+        return json.loads(answer) if answer else None
+
+    def skills(self):
+        """The skills the robot's system manager knows: [{name, path, version, running, ...}]."""
+        return self._system_manager('/skill/list')['skills']
+
+    def install(self, directory):
+        """Put a skill (a directory with a package.json) where the robot keeps a developer's
+        skills, as the skill's own user, and wait until the system manager lists it. The robot
+        must be running. Returns the skill's name."""
+        directory = Path(directory)
+        try:
+            name = json.loads((directory / 'package.json').read_text())['name']
+        except (OSError, ValueError, KeyError):
+            raise SystemExit(f'{directory} is not a skill: it has no package.json with a name') from None
+        if not re.fullmatch(r'(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*', name):
+            raise SystemExit(f'Not a name a skill can be installed under: {name!r}')
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode='w:gz') as archive:
+            archive.add(directory, arcname='.')
+        parcel, target = '/dev/shm/robot-emu-skill.tgz', f'{DEVELOPER_SKILLS}/{name}'
+        self.put(parcel, packed.getvalue())
+        code, output = self.execute(
+            f"rm -rf '{target}' && mkdir -p '{target}' && tar -xzf {parcel} -C '{target}' && rm {parcel} "
+            f"&& chown -R jibo-skill:jibo-skill '{target}' && chmod -R u+rwX,go+rX '{target}'", timeout=300)
+        if code:
+            raise SystemExit(f'The robot could not unpack the skill: {output.strip()[-300:]}')
+        deadline = time.monotonic() + 90 * self.timescale  # it looks for skills every so often
+        while time.monotonic() < deadline:
+            if any(skill['name'] == name and skill['path'] == target for skill in self.skills()):
+                return name
+            time.sleep(2)
+        raise SystemExit(f'{name} is in {target}, and the system manager does not list it')
+
+    def uninstall(self, name):
+        if not re.fullmatch(r'(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*', name):
+            raise SystemExit(f'Not a skill name: {name!r}')
+        self.execute(f"rm -rf '{DEVELOPER_SKILLS}/{name}'", timeout=120)
+
+    def launch(self, name):
+        """Have the system manager start a skill by name, in the robot's skill runtime."""
+        self._system_manager('/skill/launch', {'name': name, 'context': '{}'})
+
+    def terminate(self, name):
+        self._system_manager('/skill/terminate', {'name': name})
 
     def attach(self, name):
         """Interactive terminal on the 'console' or 'shell' port. Ctrl-] leaves."""
