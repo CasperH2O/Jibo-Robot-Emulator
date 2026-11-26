@@ -10,8 +10,8 @@ screen and touch become stubs that connect to a browser page.
 stack drives emulated motor boards, and it speaks and hears its wake word through a page in
 your browser. Registered with a cloud of your choosing, its main skill shows Jibo's eye, which
 your browser draws from the skill's own WebGL calls, and it answers a spoken question (phases
-P0 to P3 have passed). It runs in real time at rest, on a laptop, with our own build of QEMU;
-what it says, though, stutters unless you give it twice the time
+P0 to P3 have passed). It runs in real time on a laptop, with our own build of QEMU, and speaks
+without stuttering as long as the laptop has nothing else to do
 ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
 
 This repository contains **no robot software**. You download a community OS image or bring a
@@ -25,7 +25,7 @@ On x86-64 Linux or WSL2 (Debian/Ubuntu), with Python 3.11+, `curl`, `e2fsprogs` 
 ```sh
 scripts/setup                 # fetch pinned QEMU, kernel source and compilers into data/ (no root)
 kernel/build.sh               # build the guest kernel (a few minutes)
-qemu/build.sh                 # build our QEMU (under two minutes; the robot runs twice as fast on it)
+qemu/build.sh                 # build our QEMU (under two minutes; the robot runs more than twice as fast on it)
 gl/build.sh                   # build the software OpenGL library for the skill runtime (a few minutes)
 scripts/fetch-image phoenix   # download the Phoenix OS image (800 MB), verify, unpack
 scripts/build-disk phoenix    # a factory-fresh virtual robot disk
@@ -38,18 +38,21 @@ scripts/emu phoenix stop
 
 Then open **http://127.0.0.1:8290/** for the robot's screen, light ring, joint angles, touch
 and sound. `smoke/p0-boot.py`, `p1-services.py`, `p2-screen.py`, `p2-forwarding.py` and
-`p3-body.py` (each with the profile name, here `phoenix`) run the gate checks on a robot;
-`smoke/cloud-gateway.py` and `smoke/gl-state.py` need none.
+`p3-body.py` (each with the profile name, here `phoenix`) run the gate checks on a robot,
+`smoke/realtime.py` checks that it speaks, moves and listens at once without falling behind, and
+`smoke/fp-equal.py` that our QEMU's shorter floating-point arithmetic changes no result;
+`smoke/cloud-gateway.py` and `smoke/gl-state.py` need no robot.
 
 Things to know:
 
 - **The robot runs in real time in the Phoenix profile, if you built our QEMU** (`qemu/build.sh`):
-  half of its processor time is free at rest. Its speech synthesis does not quite keep up while
-  the rest of the robot is busy, and the host's other activity makes that worse; for a robot that
-  talks, and with the distribution's QEMU, set `"timescale": 2` in the profile (the robot's clock
-  then runs slower than yours and everything takes twice as long).
+  about 70% of its processor time is free at rest. Its speech synthesis keeps up with little to
+  spare: on a host that is busy with something else its sentences stretch and get pauses. For a
+  robot that must talk smoothly whatever else the host does, and with the distribution's QEMU,
+  set `"timescale": 2` in the profile (the robot's clock then runs slower than yours and
+  everything takes twice as long).
   Emulated processors are several times slower than the robot's, and its software has to keep
-  up with its own clock. All services are up about six minutes after `start`; the very first boot of
+  up with its own clock. All services are up three to four minutes after `start`; the very first boot of
   a new disk takes longer, because the robot checks and grows its filesystems.
   [docs/DEVIATIONS.md](docs/DEVIATIONS.md) explains, and lists every other difference from a
   real robot.

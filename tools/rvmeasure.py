@@ -6,7 +6,8 @@
 Needs our QEMU build (qemu/build.sh), which counts what the virtual processors do. Prints, per
 virtual processor: its share of a host core, the time it spent running guest code, waiting
 for QEMU's big lock, and asleep in wait-for-interrupt (a processor that has nothing to do), and
-the rates of the counters (see qemu/patches); then the robot's own view of the same seconds:
+the rates of the counters (see qemu/patches; the blocks the short lookup finds are counted with the
+jump cache's); then the robot's own view of the same seconds:
 processors busy, process switches, interrupts. And which places in QEMU took the big lock.
 Appends one JSON line to data/robots/<profile>/run/rvmeasure.jsonl.
 
@@ -24,8 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from robotemu import image, emulator  # noqa: E402
 
 TICK = os.sysconf('SC_CLK_TCK')
-COUNTERS = ('jc_hit', 'ht_hit', 'translate', 'tlb_flush_work', 'tlb_flush_ctxid', 'tlb_flush_page', 'tlb_fill',
-            'mmio', 'irq', 'bql_taken')
+COUNTERS = ('jc_hit', 'ht_hit', 'fast_hit', 'translate', 'tlb_flush_work', 'tlb_flush_ctxid', 'tlb_flush_page',
+            'tlb_fill', 'mmio', 'irq', 'bql_taken', 'bql_w0', 'bql_w1', 'bql_w2', 'bql_w3')
 
 
 class Meter:
@@ -51,7 +52,9 @@ class Meter:
         cpus, sites = {}, {}
         for line in text.splitlines():
             words = line.split()
-            if line.startswith('RVSTATS'):
+            if line.startswith('RVFLAGS'):
+                self.flags = line[len('RVFLAGS '):]
+            elif line.startswith('RVSTATS'):
                 cpus[int(words[1])] = {k: int(v) for k, v in (w.split('=') for w in words[2:])}
             elif line.startswith('BQLSITE'):
                 sites[words[1]] = tuple(int(w.split('=')[1]) for w in words[2:4])
@@ -91,17 +94,25 @@ def main():
         if cpu not in s1:
             continue
         row = dict(host=100 * (h1[cpu] - h0[cpu]) / wall, run=delta(cpu, 'run_ns') / wall / 1e7,
-                   bql=delta(cpu, 'bql_wait_ns') / wall / 1e7, wfi=delta(cpu, 'wfi_ns') / wall / 1e7)
-        row.update({k: delta(cpu, k) / wall for k in COUNTERS})
+                   bql=delta(cpu, 'bql_wait_ns') / wall / 1e7, wfi=delta(cpu, 'wfi_ns') / wall / 1e7,
+                   hold=delta(cpu, 'bql_hold_ns') / wall / 1e7 if 'bql_hold_ns' in s1[cpu] else 0)
+        row.update({k: delta(cpu, k) / wall for k in COUNTERS if k in s1[cpu]})
+        row['jc_hit'] += row.get('fast_hit', 0)   # the short lookup finds its blocks in the jump cache too
         rows[cpu] = row
         print(f"{'vcpu%d' % cpu if cpu < 16 else 'main':8}{row['host']:6.0f}{row['run']:6.0f}{row['bql']:6.0f}{row['wfi']:6.0f} | "
               f"{row['jc_hit']:9.0f}{row['ht_hit']:8.0f}{row['translate']:8.0f}{row['tlb_flush_work']:8.0f}"
               f"{row['tlb_flush_ctxid']:7.0f}{row['tlb_flush_page']:7.0f}{row['tlb_fill']:9.0f}{row['mmio']:7.0f}{row['irq']:6.0f}")
     vc = [rows[c] for c in range(4)]
     lookups = sum(r['jc_hit'] + r['ht_hit'] + r['translate'] for r in vc)
-    print(f"vcpu sum: jump cache hit rate {100 * sum(r['jc_hit'] for r in vc) / max(lookups, 1):.1f}% of {lookups:,.0f} lookups/s; "
-          f"big lock taken {sum(r['bql_taken'] for r in rows.values()):,.0f}/s (main {rows[16]['bql_taken']:,.0f}); "
+    print(f"vcpu sum: jump cache hit rate {100 * sum(r['jc_hit'] for r in vc) / max(lookups, 1):.1f}% of {lookups:,.0f} lookups/s "
+          f"({100 * sum(r.get('fast_hit', 0) for r in vc) / max(lookups, 1):.0f}% by the short lookup); "
+          f"big lock taken {sum(r['bql_taken'] for r in rows.values()):,.0f}/s (main {rows[16]['bql_taken']:,.0f}), "
+          f"held {sum(r['hold'] for r in rows.values()):.0f}% of the time; "
           f"bridge {100 * (h1['bridge'] - h0['bridge']) / wall:.0f}% of a core")
+    if 'bql_w0' in rows[16]:
+        waits = [sum(r[f'bql_w{i}'] for r in rows.values()) for i in range(4)]
+        print(f"waits for the big lock per s: {waits[0]:,.0f} under 2 us, {waits[1]:,.0f} under 20 us, "
+              f"{waits[2]:,.0f} under 200 us, {waits[3]:,.0f} longer; switches: {getattr(meter, 'flags', 'none')}")
     cpu = [b - a for a, b in zip(g0['cpu'], g1['cpu'])]
     busy = 4 * (1 - cpu[3] / max(sum(cpu), 1))
     print(f"guest: {busy:.2f} of 4 processors busy ({100 - 100 * busy / 4:.0f}% idle; user {100 * cpu[0] / sum(cpu):.0f}% "

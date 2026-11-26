@@ -16,8 +16,8 @@ from pathlib import Path
 from . import cloud, disk, initramfs, overrides
 from .paths import REPO, SYSTEM
 
-# Our own build of QEMU (qemu/build.sh), when there is one: it runs the robot about twice as fast
-# as the distribution's. ROBOTEMU_QEMU names another build, for experiments.
+# Our own build of QEMU (qemu/build.sh), when there is one: it runs the robot more than twice as
+# fast as the distribution's. ROBOTEMU_QEMU names another build, for experiments.
 OWN_QEMU = SYSTEM / 'qemu/build/qemu-system-arm'
 QEMU = Path(os.environ.get('ROBOTEMU_QEMU') or (OWN_QEMU if OWN_QEMU.exists()
                                                else SYSTEM / 'host/usr/bin/qemu-system-arm'))

@@ -1,0 +1,1026 @@
+robot-emulator: more speed changes for QEMU 8.2.2 (arm-softmmu), on top of 0001. None changes what the
+guest can observe. docs/PERFORMANCE.md says what each is for and what it measured.
+
+1. The vexpress board asks for 4 KB guest pages (hw/arm/vexpress.c). Its processors are ARMv7
+   with a VMSA, which has no smaller page, but the page size was settled at QEMU's 1 KB minimum
+   before the processors existed: four TLB entries to a guest page, and no direct jump between
+   blocks that are not in the same 1 KB. RV_PAGE_1K=1 in the environment keeps 1 KB.
+2. Five changes with a switch each (RV_FLAGS in the environment, default 31, all on; the monitor
+   command "rv FLAGS [SPIN_US]" changes 1 to 8 while running):
+    1  the big lock is tried for a while (50 us) before sleeping for it (system/cpus.c);
+    2  helper_lookup_tb_ptr() takes its answer from one jump cache entry, which now also holds
+       the block's flags and code address, without calling into the target or reading the block
+       beyond its valid mark (accel/tcg/cpu-exec.c);
+    4  VFP add, subtract, multiply and divide take the host's result directly in exactly the
+       cases softfloat itself would (target/arm/vfp_helper.c); smoke/fp-equal checks it;
+    8  a CPSR write rebuilds the hflags only when a bit they depend on changed
+       (target/arm/helper.c, target/arm/tcg/op_helper.c);
+   16  the jump caches keep their contents: entries are tagged with the address space
+       (CONTEXTIDR), or as global when the guest's page table says so (and the block is
+       within that one page), so a process switch need not empty them; a block that ends is
+       recognised by its mark instead of emptying every processor's cache; a page flushed from
+       the TLB takes only its own entries with it.
+       Fixed at the start.
+   Without a switch: the jump cache has 16,384 entries instead of 4,096 and a hash that uses all
+   of the page number; the VFP helpers that touch no register of the guest's are declared so.
+3. More counters in "info jit": time the big lock was held, how long takers waited (four
+   classes), blocks found by the short lookup.
+
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -51,11 +51,16 @@
+ 
+ RvStats rv_stats[17];
+ bool rv_bql_all;
++unsigned rv_flags = RV_F_ALL;
++unsigned rv_spin_us = 50;
+ RvBqlSite rv_bql_sites[RV_BQL_SITES];
+ 
+ static void __attribute__((constructor)) rv_init(void)
+ {
+     rv_bql_all = getenv("RV_BQL_ALL") != NULL;
++    if (getenv("RV_FLAGS")) {
++        rv_flags = strtoul(getenv("RV_FLAGS"), NULL, 0);
++    }
+ }
+ 
+ /* -icount align implementation. */
+@@ -228,9 +233,93 @@
+     return false;
+ }
+ 
++/*
++ * robot-emulator: where a pc's entry is in the jump cache. A guest kernel that restores the
++ * floating-point registers lazily turns the FPU off at each process switch and on again
++ * at its first use; the block for a pc differs between the two, and one slot for both made
++ * every such change send the next lookup of each pc the long way. The bit chosen keeps
++ * both in the slots of the same page (tb_jmp_cache_clear_page).
++ */
++static inline unsigned rv_jc_hash(CPUState *cpu, vaddr pc, uint64_t cs_base)
++{
++    unsigned hash = tb_jmp_cache_hash_func(pc);
++
++#ifdef TARGET_ARM
++    /* (pc-relative blocks only: otherwise tb_jmp_cache_inval_tb() must find the slot) */
++    if ((rv_flags & RV_F_JCTAG) && (cpu->tcg_cflags & CF_PCREL)) {
++        hash ^= (cs_base >> R_TBFLAG_A32_VFPEN_SHIFT) & 1;
++        /*
++         * User code: programs that run in several processes at the same addresses each
++         * get slots of their own in the page. (Which slot is only a matter of speed; what
++         * an entry is for is in its key.)
++         */
++        if ((cpu_env(cpu)->uncached_cpsr & CPSR_M) == ARM_CPU_MODE_USR) {
++            hash ^= (((uint32_t)(cpu->rv_jc_tag >> 32) * 0x9e3779b1u) >> 25) & TB_JMP_ADDR_MASK & ~1u;
++        }
++    }
++#endif
++    return hash;
++}
++
++/*
++ * robot-emulator: an entry's key is its pc with, above it, the address space it is for, or
++ * RV_JC_GLOBAL when the page is mapped the same in all of them (the guest's kernel).
++ */
++#define RV_JC_GLOBAL (0xffffffffull << 32)
++
++static inline bool rv_jc_key_match(CPUState *cpu, uint64_t key, vaddr pc)
++{
++    uint64_t space = key ^ pc;
++
++    return space == cpu->rv_jc_tag || (space == RV_JC_GLOBAL && (rv_flags & RV_F_JCTAG));
++}
++
++/*
++ * robot-emulator: the copies the short lookup uses. Only a block found for this processor's
++ * ordinary cflags is offered to it.
++ */
++static inline void rv_jc_note(CPUState *cpu, unsigned hash, TranslationBlock *tb,
++                              uint64_t cs_base, uint32_t flags, uint32_t cflags)
++{
++    CPUJumpCache *jc = cpu->tb_jmp_cache;
++    bool plain = cflags == cpu->tcg_cflags && cs_base <= UINT32_MAX;
++
++    jc->array[hash].code = plain ? tb->tc.ptr : NULL;
++    jc->array[hash].flags = flags;
++    jc->array[hash].cs_base = cs_base;
++}
++
++#ifdef TARGET_ARM
++/*
++ * robot-emulator: cpu_get_tb_cpu_state() for the one case that matters to speed, an A-profile
++ * processor in AArch32 state that is not being single-stepped. False: use the full one.
++ */
++static inline bool rv_arm_tb_state(CPUARMState *env, vaddr *pc,
++                                   uint64_t *cs_base, uint32_t *pflags)
++{
++    CPUARMTBFlags flags = env->hflags;
++
++    if (unlikely(EX_TBFLAG_ANY(flags, AARCH64_STATE) || EX_TBFLAG_ANY(flags, SS_ACTIVE) ||
++                 (env->features & ((1ULL << ARM_FEATURE_M) | (1ULL << ARM_FEATURE_XSCALE))))) {
++        return false;
++    }
++    *pc = env->regs[15];
++    DP_TBFLAG_A32(flags, VECLEN, env->vfp.vec_len);
++    DP_TBFLAG_A32(flags, VECSTRIDE, env->vfp.vec_stride);
++    if (env->vfp.xregs[ARM_VFP_FPEXC] & (1 << 30)) {
++        DP_TBFLAG_A32(flags, VFPEN, 1);
++    }
++    DP_TBFLAG_AM32(flags, THUMB, env->thumb);
++    DP_TBFLAG_AM32(flags, CONDEXEC, env->condexec_bits);
++    *pflags = flags.flags;
++    *cs_base = flags.flags2;
++    return true;
++}
++#endif
++
+ static TranslationBlock *tb_htable_lookup(CPUState *cpu, vaddr pc,
+                                           uint64_t cs_base, uint32_t flags,
+-                                          uint32_t cflags)
++                                          uint32_t cflags, bool *global)
+ {
+     tb_page_addr_t phys_pc;
+     struct tb_desc desc;
+@@ -241,7 +330,7 @@
+     desc.flags = flags;
+     desc.cflags = cflags;
+     desc.pc = pc;
+-    phys_pc = get_page_addr_code(desc.env, pc);
++    phys_pc = rv_get_page_addr_code(desc.env, pc, global);
+     if (phys_pc == -1) {
+         return NULL;
+     }
+@@ -263,27 +352,32 @@
+     /* we should never be trying to look up an INVALID tb */
+     tcg_debug_assert(!(cflags & CF_INVALID));
+ 
+-    hash = tb_jmp_cache_hash_func(pc);
++    hash = rv_jc_hash(cpu, pc, cs_base);
+     jc = cpu->tb_jmp_cache;
+ 
+     if (cflags & CF_PCREL) {
++        bool global;
++
+         /* Use acquire to ensure current load of pc from jc. */
+         tb = qatomic_load_acquire(&jc->array[hash].tb);
+ 
+         if (likely(tb &&
+-                   jc->array[hash].pc == pc &&
++                   rv_jc_key_match(cpu, jc->array[hash].pc, pc) &&
+                    tb->cs_base == cs_base &&
+                    tb->flags == flags &&
+                    tb_cflags(tb) == cflags)) {
+             RVS(cpu)->jc_hit++;
+             return tb;
+         }
+-        tb = tb_htable_lookup(cpu, pc, cs_base, flags, cflags);
++        tb = tb_htable_lookup(cpu, pc, cs_base, flags, cflags, &global);
+         if (tb == NULL) {
+             return NULL;
+         }
+         RVS(cpu)->ht_hit++;
+-        jc->array[hash].pc = pc;
++        /* (a block that runs on into a second page is only as global as that page is) */
++        jc->array[hash].pc = pc | (global && tb_page_addr1(tb) == -1 && (rv_flags & RV_F_JCTAG)
++                                   ? RV_JC_GLOBAL : cpu->rv_jc_tag);
++        rv_jc_note(cpu, hash, tb, cs_base, flags, cflags);
+         /* Ensure pc is written first. */
+         qatomic_store_release(&jc->array[hash].tb, tb);
+     } else {
+@@ -297,11 +391,14 @@
+                    tb_cflags(tb) == cflags)) {
+             return tb;
+         }
+-        tb = tb_htable_lookup(cpu, pc, cs_base, flags, cflags);
++        bool global;
++
++        tb = tb_htable_lookup(cpu, pc, cs_base, flags, cflags, &global);
+         if (tb == NULL) {
+             return NULL;
+         }
+         /* Use the pc value already stored in tb->pc. */
++        jc->array[hash].code = NULL;
+         qatomic_set(&jc->array[hash].tb, tb);
+     }
+ 
+@@ -428,7 +525,32 @@
+     uint64_t cs_base;
+     uint32_t flags, cflags;
+ 
+-    cpu_get_tb_cpu_state(env, &pc, &cs_base, &flags);
++#ifdef TARGET_ARM
++    /*
++     * robot-emulator: the short way. Code that calls small functions comes here millions of
++     * times a second; everything the answer depends on is in one jump cache entry.
++     */
++    if (likely(rv_flags & RV_F_LOOKUP) && likely(rv_arm_tb_state(env, &pc, &cs_base, &flags))) {
++        if (likely(!cpu->singlestep_enabled && !qatomic_read(&one_insn_per_tb) &&
++                   !qemu_loglevel_mask(CPU_LOG_TB_NOCHAIN | CPU_LOG_TB_CPU | CPU_LOG_EXEC) &&
++                   QTAILQ_EMPTY(&cpu->breakpoints))) {
++            CPUJumpCache *jc = cpu->tb_jmp_cache;
++            unsigned hash = rv_jc_hash(cpu, pc, cs_base);
++            const void *code = jc->array[hash].code;
++
++            tb = qatomic_read(&jc->array[hash].tb);
++            if (likely(tb && rv_jc_key_match(cpu, jc->array[hash].pc, pc) && code &&
++                       jc->array[hash].flags == flags && jc->array[hash].cs_base == cs_base &&
++                       !(tb_cflags(tb) & CF_INVALID))) {
++                RVS(cpu)->fast_hit++;
++                return code;
++            }
++        }
++    } else
++#endif
++    {
++        cpu_get_tb_cpu_state(env, &pc, &cs_base, &flags);
++    }
+ 
+     cflags = curr_cflags(cpu);
+     if (check_for_breakpoints(cpu, pc, &cflags)) {
+@@ -1085,14 +1207,16 @@
+                  * We add the TB in the virtual pc hash table
+                  * for the fast lookup
+                  */
+-                h = tb_jmp_cache_hash_func(pc);
++                h = rv_jc_hash(cpu, pc, cs_base);
+                 jc = cpu->tb_jmp_cache;
+                 if (cflags & CF_PCREL) {
+-                    jc->array[h].pc = pc;
++                    jc->array[h].pc = pc | cpu->rv_jc_tag;
++                    rv_jc_note(cpu, h, tb, cs_base, flags, cflags);
+                     /* Ensure pc is written first. */
+                     qatomic_store_release(&jc->array[h].tb, tb);
+                 } else {
+                     /* Use the pc value already stored in tb->pc. */
++                    jc->array[h].code = NULL;
+                     qatomic_set(&jc->array[h].tb, tb);
+                 }
+             }
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -113,6 +113,21 @@
+     }
+ 
+     i0 = tb_jmp_cache_hash_page(page_addr);
++    if ((rv_flags & RV_F_JCTAG) && (cpu->tcg_cflags & CF_PCREL)) {
++        /*
++         * robot-emulator: only the entries that are for this page. Many pages share these
++         * slots, and most pages flushed hold data, not code: a guest that flushes several
++         * hundred pages a second lost that many times the slots of pages it never meant.
++         * Each entry has its pc (below the tag) when blocks are pc-relative.
++         */
++        for (i = 0; i < TB_JMP_PAGE_SIZE; i++) {
++            if ((((target_ulong)jc->array[i0 + i].pc ^ (target_ulong)page_addr) &
++                 TARGET_PAGE_MASK) == 0) {
++                qatomic_set(&jc->array[i0 + i].tb, NULL);
++            }
++        }
++        return;
++    }
+     for (i = 0; i < TB_JMP_PAGE_SIZE; i++) {
+         qatomic_set(&jc->array[i0 + i].tb, NULL);
+     }
+@@ -348,7 +363,10 @@
+ 
+     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+ 
+-    tcg_flush_jmp_cache(cpu);
++    /* robot-emulator: not when only the address space changed and the entries are tagged with it */
++    if (!cpu->rv_keep_jc) {
++        tcg_flush_jmp_cache(cpu);
++    }
+ 
+     if (to_clean == ALL_MMUIDX_BITS) {
+         qatomic_set(&cpu->neg.tlb.c.full_flush_count,
+@@ -1622,6 +1640,28 @@
+     return qemu_ram_addr_from_host_nofail(p);
+ }
+ 
++/*
++ * robot-emulator: get_page_addr_code(), and whether the page's mapping is global (known for
++ * ARM's short page table descriptors; false when not known).
++ */
++tb_page_addr_t rv_get_page_addr_code(CPUArchState *env, vaddr addr, bool *global)
++{
++    CPUTLBEntryFull *full;
++    void *p;
++
++    *global = false;
++    (void)probe_access_internal(env_cpu(env), addr, 1, MMU_INST_FETCH,
++                                cpu_mmu_index(env, true), false,
++                                &p, &full, 0, false);
++    if (p == NULL || full->lg_page_size < TARGET_PAGE_BITS) {
++        return -1;
++    }
++#ifdef TARGET_ARM
++    *global = full->extra.arm.rv_global;
++#endif
++    return qemu_ram_addr_from_host_nofail(p);
++}
++
+ /* Load/store with atomicity primitives. */
+ #include "ldst_atomicity.c.inc"
+ 
+--- a/accel/tcg/monitor.c
++++ b/accel/tcg/monitor.c
+@@ -20,6 +20,8 @@
+ #include "internal-common.h"
+ #include "tb-context.h"
+ #include "exec/rvstats.h"
++#include "monitor/hmp.h"
++#include "qapi/qmp/qdict.h"
+ 
+ 
+ static void dump_drift_info(GString *buf)
+@@ -153,6 +155,7 @@
+     struct qht_stats hst;
+     size_t nb_tbs, flush_full, flush_part, flush_elide;
+ 
++    g_string_append_printf(buf, "RVFLAGS %u spin_us=%u\n", rv_flags, rv_spin_us);
+     for (int i = 0; i < 17; i++) {
+         RvStats *s = &rv_stats[i];
+ 
+@@ -162,11 +165,14 @@
+                                " tlb_fill=%" PRIu64 " bql_wait_ns=%" PRIu64
+                                " bql_taken=%" PRIu64 " wfi_ns=%" PRIu64
+                                " wfi_count=%" PRIu64 " run_ns=%" PRIu64 " mmio=%" PRIu64
+-                               " irq=%" PRIu64 "\n", i,
++                               " irq=%" PRIu64 " bql_hold_ns=%" PRIu64 " bql_w0=%" PRIu64
++                               " bql_w1=%" PRIu64 " bql_w2=%" PRIu64 " bql_w3=%" PRIu64
++                               " fast_hit=%" PRIu64 "\n", i,
+                                s->jc_hit, s->ht_hit, s->translate, s->tlb_flush_work,
+                                s->tlb_flush_ctxid, s->tlb_flush_page, s->tlb_fill,
+                                s->bql_wait_ns, s->bql_taken, s->wfi_ns, s->wfi_count,
+-                               s->run_ns, s->mmio, s->irq);
++                               s->run_ns, s->mmio, s->irq, s->bql_hold_ns, s->bql_w[0], s->bql_w[1],
++                               s->bql_w[2], s->bql_w[3], s->fast_hit);
+     }
+     for (int i = 0; i < RV_BQL_SITES && rv_bql_sites[i].file; i++) {
+         g_string_append_printf(buf, "BQLSITE %s:%d taken=%" PRIu64 " wait_ns=%" PRIu64 "\n",
+@@ -263,3 +269,17 @@
+ }
+ 
+ type_init(hmp_tcg_register);
++
++/* robot-emulator: "rv FLAGS [SPIN_US]" sets the run-time switches of the speed changes. */
++void hmp_rv(Monitor *mon, const QDict *qdict)
++{
++    unsigned flags = qdict_get_int(qdict, "flags");
++
++    if (qdict_haskey(qdict, "spin")) {
++        rv_spin_us = qdict_get_int(qdict, "spin");
++    }
++    /* how the jump caches are kept is settled at the start (RV_FLAGS in the environment) */
++    flags = (flags & ~RV_F_JCTAG) | (rv_flags & RV_F_JCTAG);
++    rv_flags = flags;
++    monitor_printf(mon, "rv flags %u, spin %u us\n", rv_flags, rv_spin_us);
++}
+--- a/accel/tcg/tb-hash.h
++++ b/accel/tcg/tb-hash.h
+@@ -35,19 +35,24 @@
+ #define TB_JMP_ADDR_MASK (TB_JMP_PAGE_SIZE - 1)
+ #define TB_JMP_PAGE_MASK (TB_JMP_CACHE_SIZE - TB_JMP_PAGE_SIZE)
+ 
++/*
++ * robot-emulator: the page's slots are chosen from all the bits of the page number (before, only
++ * the low 24 bits of the pc took part, and a guest with many processes, whose libraries are
++ * 16 MB and more apart, put many pages in the same slots), and the slot in the page from
++ * the bits that tell instructions apart.
++ */
+ static inline unsigned int tb_jmp_cache_hash_page(vaddr pc)
+ {
+-    vaddr tmp;
+-    tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
+-    return (tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK;
++    uint32_t page = pc >> TARGET_PAGE_BITS;
++
++    return ((page * 0x9e3779b1u) >> (32 - (TB_JMP_CACHE_BITS - TB_JMP_PAGE_BITS)))
++           << TB_JMP_PAGE_BITS;
+ }
+ 
+ static inline unsigned int tb_jmp_cache_hash_func(vaddr pc)
+ {
+-    vaddr tmp;
+-    tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
+-    return (((tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK)
+-           | (tmp & TB_JMP_ADDR_MASK));
++    return tb_jmp_cache_hash_page(pc) |
++           (((pc >> 1) ^ (pc >> (TB_JMP_PAGE_BITS + 1))) & TB_JMP_ADDR_MASK);
+ }
+ 
+ #else
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -9,7 +9,12 @@
+ #ifndef ACCEL_TCG_TB_JMP_CACHE_H
+ #define ACCEL_TCG_TB_JMP_CACHE_H
+ 
+-#define TB_JMP_CACHE_BITS 12
++/*
++ * robot-emulator: 14 instead of 12. The robot runs two dozen processes on four processors, several
++ * of them the same program at the same addresses; with 4096 entries a sixth of all lookups
++ * found another process's block in the slot and went the long way.
++ */
++#define TB_JMP_CACHE_BITS 14
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+ 
+ /*
+@@ -22,6 +27,15 @@
+     struct {
+         TranslationBlock *tb;
+         vaddr pc;
++        /*
++         * robot-emulator: where the block's code is and what it was found for, so that the
++         * short lookup (helper_lookup_tb_ptr) need not read the block itself. Written by
++         * the owning processor only, before 'tb'. 'code' is NULL when the entry cannot
++         * be used that way.
++         */
++        const void *code;
++        uint32_t flags;
++        uint32_t cs_base;
+     } array[TB_JMP_CACHE_SIZE];
+ };
+ 
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include "exec/rvstats.h"
+ #include "qemu/interval-tree.h"
+ #include "qemu/qtree.h"
+ #include "exec/cputlb.h"
+@@ -878,7 +879,14 @@
+ {
+     CPUState *cpu;
+ 
+-    if (tb_cflags(tb) & CF_PCREL) {
++    if ((tb_cflags(tb) & CF_PCREL) && (rv_flags & RV_F_JCTAG)) {
++        /*
++         * robot-emulator: nothing to do. Every lookup in a jump cache checks that the block it
++         * finds is not marked invalid (CF_INVALID), and a block's memory is not reused
++         * before tb_flush(), which empties the caches. Emptying every processor's cache
++         * for each block that ends, as below, sent all their next lookups the long way.
++         */
++    } else if (tb_cflags(tb) & CF_PCREL) {
+         /* A TB may be at any virtual address */
+         CPU_FOREACH(cpu) {
+             tcg_flush_jmp_cache(cpu);
+--- a/hmp-commands.hx
++++ b/hmp-commands.hx
+@@ -450,6 +450,21 @@
+   Wakeup guest from suspend.
+ ERST
+ 
++#if defined(CONFIG_TCG)
++    {
++        .name       = "rv",
++        .args_type  = "flags:i,spin:i?",
++        .params     = "flags [spin_us]",
++        .help       = "robot-emulator: run-time switches of the speed changes",
++        .cmd        = hmp_rv,
++    },
++#endif
++
++SRST
++``rv`` *flags* [*spin_us*]
++  robot-emulator: run-time switches of the speed changes.
++ERST
++
+     {
+         .name       = "gdbserver",
+         .args_type  = "device:s?",
+--- a/hw/arm/vexpress.c
++++ b/hw/arm/vexpress.c
+@@ -772,6 +772,15 @@
+     mc->max_cpus = 4;
+     mc->ignore_memory_transaction_failures = true;
+     mc->default_ram_id = "vexpress.highmem";
++    /*
++     * robot-emulator: both processors this board can have are ARMv7 with a VMSA, whose smallest
++     * page is 4 KB. Without this the page size is settled at the 1 KB minimum before the
++     * processors exist: four TLB entries to a guest page, and no direct jump between
++     * blocks that are not in the same 1 KB. RV_PAGE_1K=1 in the environment keeps 1 KB.
++     */
++    if (!getenv("RV_PAGE_1K")) {
++        mc->minimum_page_bits = 12;
++    }
+ 
+     machine_add_audiodev_property(mc);
+     object_class_property_add_bool(oc, "secure", vexpress_get_secure,
+--- a/include/exec/exec-all.h
++++ b/include/exec/exec-all.h
+@@ -576,6 +576,7 @@
+  */
+ tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
+                                         void **hostp);
++tb_page_addr_t rv_get_page_addr_code(CPUArchState *env, vaddr addr, bool *global);
+ 
+ /**
+  * get_page_addr_code()
+--- a/include/exec/rvstats.h
++++ b/include/exec/rvstats.h
+@@ -25,7 +25,10 @@
+     uint64_t run_ns;          /* time executing guest code */
+     uint64_t mmio;            /* accesses to devices */
+     uint64_t irq;             /* interrupts taken */
+-    uint64_t pad[2];          /* a multiple of the cache line */
++    uint64_t bql_hold_ns;     /* time the big lock was held */
++    uint64_t bql_w[4];        /* waits for the big lock: under 2 us, 20 us, 200 us, longer */
++    uint64_t fast_hit;        /* block found by the short lookup */
++    uint64_t pad[4];          /* a multiple of the cache line */
+ } RvStats __attribute__((aligned(64)));
+ 
+ extern RvStats rv_stats[17];
+@@ -34,6 +37,16 @@
+  * (counter reads, exceptions, interrupts, exception-level hooks). */
+ extern bool rv_bql_all;
+ 
++/* Run-time switches for the speed changes (monitor command "rv FLAGS [SPIN_US]"). */
++extern unsigned rv_flags;
++extern unsigned rv_spin_us;
++#define RV_F_SPIN    1   /* wait for the big lock by spinning first */
++#define RV_F_LOOKUP  2   /* short block lookup */
++#define RV_F_FP      4   /* short floating-point helpers */
++#define RV_F_CPSR    8   /* no hflags rebuild when a CPSR write changes none of its inputs */
++#define RV_F_JCTAG   16  /* jump caches survive a change of address space and the end of a block */
++#define RV_F_ALL     31
++
+ /* Who takes the big lock: one row per place that does, filled in by the taker, under the lock. */
+ typedef struct RvBqlSite {
+     const char *file;
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -258,6 +258,8 @@
+             uint8_t pte_attrs;
+             uint8_t shareability;
+             bool guarded;
++            /* robot-emulator: the mapping is global (nG clear): the same in every address space */
++            bool rv_global;
+         } arm;
+     } extra;
+ } CPUTLBEntryFull;
+@@ -501,6 +503,13 @@
+     MemoryRegion *memory;
+ 
+     CPUJumpCache *tb_jmp_cache;
++    /*
++     * robot-emulator: what this processor's jump cache entries are tagged with (the address
++     * space, in the bits above a 32-bit pc; see target/arm contextidr_write), and a wish
++     * of the owning thread to keep the jump cache through its next TLB flush.
++     */
++    uint64_t rv_jc_tag;
++    bool rv_keep_jc;
+ 
+     GArray *gdb_regs;
+     int gdb_num_regs;
+--- a/include/monitor/hmp.h
++++ b/include/monitor/hmp.h
+@@ -174,6 +174,7 @@
+ void hmp_logfile(Monitor *mon, const QDict *qdict);
+ void hmp_log(Monitor *mon, const QDict *qdict);
+ void hmp_gdbserver(Monitor *mon, const QDict *qdict);
++void hmp_rv(Monitor *mon, const QDict *qdict);
+ void hmp_print(Monitor *mon, const QDict *qdict);
+ void hmp_sum(Monitor *mon, const QDict *qdict);
+ void hmp_ioport_read(Monitor *mon, const QDict *qdict);
+--- a/system/cpus.c
++++ b/system/cpus.c
+@@ -24,6 +24,7 @@
+ 
+ #include "qemu/osdep.h"
+ #include "exec/rvstats.h"
++#include "qemu/processor.h"
+ #include "monitor/monitor.h"
+ #include "qemu/coroutine-tls.h"
+ #include "qapi/error.h"
+@@ -411,6 +412,8 @@
+     qemu_cond_broadcast(&qemu_pause_cond);
+ }
+ 
++static int64_t rv_bql_since;   /* when the big lock was last taken; written by its holder */
++
+ void qemu_wait_io_event_common(CPUState *cpu)
+ {
+     qatomic_set_mb(&cpu->thread_kicked, false);
+@@ -431,8 +434,10 @@
+         }
+         int64_t started = get_clock_realtime();
+ 
++        RVS(cpu)->bql_hold_ns += started - rv_bql_since;
+         qemu_cond_wait(cpu->halt_cond, &qemu_global_mutex);
+-        RVS(cpu)->wfi_ns += get_clock_realtime() - started;
++        rv_bql_since = get_clock_realtime();
++        RVS(cpu)->wfi_ns += rv_bql_since - started;
+         RVS(cpu)->wfi_count++;
+     }
+     if (slept) {
+@@ -510,11 +515,32 @@
+     RvStats *stats = RVS_THREAD();
+ 
+     g_assert(!qemu_mutex_iothread_locked());
++    if (rv_flags & RV_F_SPIN) {
++        /*
++         * robot-emulator: the lock is held for a microsecond or so at a time, far less than it
++         * takes a sleeping thread to be woken. Try for a while before sleeping.
++         */
++        int64_t limit = started + (int64_t)rv_spin_us * 1000;
++
++        for (unsigned i = 1; ; i++) {
++            if (qemu_mutex_trylock_impl(&qemu_global_mutex, file, line) == 0) {
++                goto locked;
++            }
++            if ((i & 7) == 0 && get_clock_realtime() > limit) {
++                break;
++            }
++            cpu_relax();
++        }
++    }
+     bql_lock(&qemu_global_mutex, file, line);
++locked:
+     set_iothread_locked(true);
+-    int64_t waited = get_clock_realtime() - started;
++    int64_t now = get_clock_realtime();
++    int64_t waited = now - started;
++    rv_bql_since = now;
+     stats->bql_wait_ns += waited;
+     stats->bql_taken++;
++    stats->bql_w[waited < 2000 ? 0 : waited < 20000 ? 1 : waited < 200000 ? 2 : 3]++;
+     for (int i = 0; i < RV_BQL_SITES; i++) {
+         RvBqlSite *site = &rv_bql_sites[i];
+ 
+@@ -536,18 +562,23 @@
+ void qemu_mutex_unlock_iothread(void)
+ {
+     g_assert(qemu_mutex_iothread_locked());
++    RVS_THREAD()->bql_hold_ns += get_clock_realtime() - rv_bql_since;
+     set_iothread_locked(false);
+     qemu_mutex_unlock(&qemu_global_mutex);
+ }
+ 
+ void qemu_cond_wait_iothread(QemuCond *cond)
+ {
++    RVS_THREAD()->bql_hold_ns += get_clock_realtime() - rv_bql_since;
+     qemu_cond_wait(cond, &qemu_global_mutex);
++    rv_bql_since = get_clock_realtime();
+ }
+ 
+ void qemu_cond_timedwait_iothread(QemuCond *cond, int ms)
+ {
++    RVS_THREAD()->bql_hold_ns += get_clock_realtime() - rv_bql_since;
+     qemu_cond_timedwait(cond, &qemu_global_mutex, ms);
++    rv_bql_since = get_clock_realtime();
+ }
+ 
+ /* signal CPU creation */
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -422,9 +422,19 @@
+          * For PMSA it is purely a process ID and no action is needed.
+          */
+         RVS(CPU(cpu))->tlb_flush_ctxid++;
++        /*
++         * robot-emulator: the jump cache need not go with the TLB when its entries say which
++         * address space they are for (below); a processor with ASIDs keeps its TLB
++         * entries across this write too.
++         */
++        CPU(cpu)->rv_keep_jc = (rv_flags & RV_F_JCTAG) != 0;
+         tlb_flush(CPU(cpu));
++        CPU(cpu)->rv_keep_jc = false;
+     }
+     raw_write(env, ri, value);
++    if (tcg_enabled()) {
++        rv_arm_jc_tag_update(env);
++    }
+ }
+ 
+ static int alle1_tlbmask(CPUARMState *env)
+@@ -10011,6 +10021,8 @@
+                 CPSRWriteType write_type)
+ {
+     uint32_t changed_daif;
++    uint32_t rv_before = env->uncached_cpsr;
++
+     bool rebuild_hflags = (write_type != CPSRWriteRaw) &&
+         (mask & (CPSR_M | CPSR_E | CPSR_IL));
+ 
+@@ -10140,6 +10152,15 @@
+     }
+     mask &= ~CACHED_CPSR_BITS;
+     env->uncached_cpsr = (env->uncached_cpsr & ~mask) | (val & mask);
++    /*
++     * robot-emulator: a kernel restores the interrupt mask with a write of the whole control
++     * byte, thousands of times a second; when the mode, the endianness and IL come out
++     * as they were, the hflags do too.
++     */
++    if ((rv_flags & RV_F_CPSR) &&
++        !((rv_before ^ env->uncached_cpsr) & (CPSR_M | CPSR_E | CPSR_IL | CPSR_PAN))) {
++        rebuild_hflags = false;
++    }
+     if (tcg_enabled() && rebuild_hflags) {
+         arm_rebuild_hflags(env);
+     }
+--- a/target/arm/helper.h
++++ b/target/arm/helper.h
+@@ -108,45 +108,45 @@
+ DEF_HELPER_1(vfp_get_fpscr, i32, env)
+ DEF_HELPER_2(vfp_set_fpscr, void, env, i32)
+ 
+-DEF_HELPER_3(vfp_addh, f16, f16, f16, ptr)
+-DEF_HELPER_3(vfp_adds, f32, f32, f32, ptr)
+-DEF_HELPER_3(vfp_addd, f64, f64, f64, ptr)
+-DEF_HELPER_3(vfp_subh, f16, f16, f16, ptr)
+-DEF_HELPER_3(vfp_subs, f32, f32, f32, ptr)
+-DEF_HELPER_3(vfp_subd, f64, f64, f64, ptr)
+-DEF_HELPER_3(vfp_mulh, f16, f16, f16, ptr)
+-DEF_HELPER_3(vfp_muls, f32, f32, f32, ptr)
+-DEF_HELPER_3(vfp_muld, f64, f64, f64, ptr)
+-DEF_HELPER_3(vfp_divh, f16, f16, f16, ptr)
+-DEF_HELPER_3(vfp_divs, f32, f32, f32, ptr)
+-DEF_HELPER_3(vfp_divd, f64, f64, f64, ptr)
+-DEF_HELPER_3(vfp_maxh, f16, f16, f16, ptr)
+-DEF_HELPER_3(vfp_maxs, f32, f32, f32, ptr)
+-DEF_HELPER_3(vfp_maxd, f64, f64, f64, ptr)
+-DEF_HELPER_3(vfp_minh, f16, f16, f16, ptr)
+-DEF_HELPER_3(vfp_mins, f32, f32, f32, ptr)
+-DEF_HELPER_3(vfp_mind, f64, f64, f64, ptr)
+-DEF_HELPER_3(vfp_maxnumh, f16, f16, f16, ptr)
+-DEF_HELPER_3(vfp_maxnums, f32, f32, f32, ptr)
+-DEF_HELPER_3(vfp_maxnumd, f64, f64, f64, ptr)
+-DEF_HELPER_3(vfp_minnumh, f16, f16, f16, ptr)
+-DEF_HELPER_3(vfp_minnums, f32, f32, f32, ptr)
+-DEF_HELPER_3(vfp_minnumd, f64, f64, f64, ptr)
+-DEF_HELPER_1(vfp_negh, f16, f16)
+-DEF_HELPER_1(vfp_negs, f32, f32)
+-DEF_HELPER_1(vfp_negd, f64, f64)
+-DEF_HELPER_1(vfp_absh, f16, f16)
+-DEF_HELPER_1(vfp_abss, f32, f32)
+-DEF_HELPER_1(vfp_absd, f64, f64)
+-DEF_HELPER_2(vfp_sqrth, f16, f16, env)
+-DEF_HELPER_2(vfp_sqrts, f32, f32, env)
+-DEF_HELPER_2(vfp_sqrtd, f64, f64, env)
+-DEF_HELPER_3(vfp_cmph, void, f16, f16, env)
+-DEF_HELPER_3(vfp_cmps, void, f32, f32, env)
+-DEF_HELPER_3(vfp_cmpd, void, f64, f64, env)
+-DEF_HELPER_3(vfp_cmpeh, void, f16, f16, env)
+-DEF_HELPER_3(vfp_cmpes, void, f32, f32, env)
+-DEF_HELPER_3(vfp_cmped, void, f64, f64, env)
++DEF_HELPER_FLAGS_3(vfp_addh, TCG_CALL_NO_RWG, f16, f16, f16, ptr)
++DEF_HELPER_FLAGS_3(vfp_adds, TCG_CALL_NO_RWG, f32, f32, f32, ptr)
++DEF_HELPER_FLAGS_3(vfp_addd, TCG_CALL_NO_RWG, f64, f64, f64, ptr)
++DEF_HELPER_FLAGS_3(vfp_subh, TCG_CALL_NO_RWG, f16, f16, f16, ptr)
++DEF_HELPER_FLAGS_3(vfp_subs, TCG_CALL_NO_RWG, f32, f32, f32, ptr)
++DEF_HELPER_FLAGS_3(vfp_subd, TCG_CALL_NO_RWG, f64, f64, f64, ptr)
++DEF_HELPER_FLAGS_3(vfp_mulh, TCG_CALL_NO_RWG, f16, f16, f16, ptr)
++DEF_HELPER_FLAGS_3(vfp_muls, TCG_CALL_NO_RWG, f32, f32, f32, ptr)
++DEF_HELPER_FLAGS_3(vfp_muld, TCG_CALL_NO_RWG, f64, f64, f64, ptr)
++DEF_HELPER_FLAGS_3(vfp_divh, TCG_CALL_NO_RWG, f16, f16, f16, ptr)
++DEF_HELPER_FLAGS_3(vfp_divs, TCG_CALL_NO_RWG, f32, f32, f32, ptr)
++DEF_HELPER_FLAGS_3(vfp_divd, TCG_CALL_NO_RWG, f64, f64, f64, ptr)
++DEF_HELPER_FLAGS_3(vfp_maxh, TCG_CALL_NO_RWG, f16, f16, f16, ptr)
++DEF_HELPER_FLAGS_3(vfp_maxs, TCG_CALL_NO_RWG, f32, f32, f32, ptr)
++DEF_HELPER_FLAGS_3(vfp_maxd, TCG_CALL_NO_RWG, f64, f64, f64, ptr)
++DEF_HELPER_FLAGS_3(vfp_minh, TCG_CALL_NO_RWG, f16, f16, f16, ptr)
++DEF_HELPER_FLAGS_3(vfp_mins, TCG_CALL_NO_RWG, f32, f32, f32, ptr)
++DEF_HELPER_FLAGS_3(vfp_mind, TCG_CALL_NO_RWG, f64, f64, f64, ptr)
++DEF_HELPER_FLAGS_3(vfp_maxnumh, TCG_CALL_NO_RWG, f16, f16, f16, ptr)
++DEF_HELPER_FLAGS_3(vfp_maxnums, TCG_CALL_NO_RWG, f32, f32, f32, ptr)
++DEF_HELPER_FLAGS_3(vfp_maxnumd, TCG_CALL_NO_RWG, f64, f64, f64, ptr)
++DEF_HELPER_FLAGS_3(vfp_minnumh, TCG_CALL_NO_RWG, f16, f16, f16, ptr)
++DEF_HELPER_FLAGS_3(vfp_minnums, TCG_CALL_NO_RWG, f32, f32, f32, ptr)
++DEF_HELPER_FLAGS_3(vfp_minnumd, TCG_CALL_NO_RWG, f64, f64, f64, ptr)
++DEF_HELPER_FLAGS_1(vfp_negh, TCG_CALL_NO_RWG_SE, f16, f16)
++DEF_HELPER_FLAGS_1(vfp_negs, TCG_CALL_NO_RWG_SE, f32, f32)
++DEF_HELPER_FLAGS_1(vfp_negd, TCG_CALL_NO_RWG_SE, f64, f64)
++DEF_HELPER_FLAGS_1(vfp_absh, TCG_CALL_NO_RWG_SE, f16, f16)
++DEF_HELPER_FLAGS_1(vfp_abss, TCG_CALL_NO_RWG_SE, f32, f32)
++DEF_HELPER_FLAGS_1(vfp_absd, TCG_CALL_NO_RWG_SE, f64, f64)
++DEF_HELPER_FLAGS_2(vfp_sqrth, TCG_CALL_NO_RWG, f16, f16, env)
++DEF_HELPER_FLAGS_2(vfp_sqrts, TCG_CALL_NO_RWG, f32, f32, env)
++DEF_HELPER_FLAGS_2(vfp_sqrtd, TCG_CALL_NO_RWG, f64, f64, env)
++DEF_HELPER_FLAGS_3(vfp_cmph, TCG_CALL_NO_RWG, void, f16, f16, env)
++DEF_HELPER_FLAGS_3(vfp_cmps, TCG_CALL_NO_RWG, void, f32, f32, env)
++DEF_HELPER_FLAGS_3(vfp_cmpd, TCG_CALL_NO_RWG, void, f64, f64, env)
++DEF_HELPER_FLAGS_3(vfp_cmpeh, TCG_CALL_NO_RWG, void, f16, f16, env)
++DEF_HELPER_FLAGS_3(vfp_cmpes, TCG_CALL_NO_RWG, void, f32, f32, env)
++DEF_HELPER_FLAGS_3(vfp_cmped, TCG_CALL_NO_RWG, void, f64, f64, env)
+ 
+ DEF_HELPER_2(vfp_fcvtds, f64, f32, env)
+ DEF_HELPER_2(vfp_fcvtsd, f32, f64, env)
+--- a/target/arm/internals.h
++++ b/target/arm/internals.h
+@@ -26,6 +26,8 @@
+ #define TARGET_ARM_INTERNALS_H
+ 
+ #include "hw/registerfields.h"
++#include "exec/rvstats.h"
++#include "exec/tb-flush.h"
+ #include "tcg/tcg-gvec-desc.h"
+ #include "syndrome.h"
+ #include "cpu-features.h"
+@@ -686,6 +688,30 @@
+     return false;
+ }
+ 
++/*
++ * robot-emulator: what this processor's jump cache entries are tagged with (see CPUState.rv_jc_tag
++ * and accel/tcg/cpu-exec.c): the CONTEXTIDR of the security state it is in. Called when
++ * that register is written and whenever the hflags are rebuilt, which every change of
++ * security state does. The value that is also the key for "global" must never be mistaken
++ * for it: entering and leaving it empties the cache.
++ */
++static inline void rv_arm_jc_tag_update(CPUARMState *env)
++{
++    CPUState *cs = env_cpu(env);
++    uint64_t tag = 0;
++
++    if ((rv_flags & RV_F_JCTAG) && !arm_feature(env, ARM_FEATURE_M) &&
++        !arm_feature(env, ARM_FEATURE_PMSA) && !is_a64(env)) {
++        tag = (uint64_t)A32_BANKED_CURRENT_REG_GET(env, contextidr) << 32;
++    }
++    if (tag != cs->rv_jc_tag) {
++        if (tag == (0xffffffffull << 32) || cs->rv_jc_tag == (0xffffffffull << 32)) {
++            tcg_flush_jmp_cache(cs);
++        }
++        cs->rv_jc_tag = tag;
++    }
++}
++
+ /* Call any registered EL change hooks */
+ static inline void arm_call_pre_el_change_hook(ARMCPU *cpu)
+ {
+--- a/target/arm/ptw.c
++++ b/target/arm/ptw.c
+@@ -1120,6 +1120,7 @@
+         xn = desc & (1 << 4);
+         pxn = desc & 1;
+         ns = extract32(desc, 19, 1);
++        result->f.extra.arm.rv_global = !extract32(desc, 17, 1);   /* robot-emulator: nG */
+     } else {
+         if (cpu_isar_feature(aa32_pxn, cpu)) {
+             pxn = (desc >> 2) & 1;
+@@ -1135,6 +1136,7 @@
+             goto do_fault;
+         }
+         ap = ((desc >> 4) & 3) | ((desc >> 7) & 4);
++        result->f.extra.arm.rv_global = !extract32(desc, 11, 1);   /* robot-emulator: nG */
+         switch (desc & 3) {
+         case 0: /* Page translation fault.  */
+             fi->type = ARMFault_Translation;
+--- a/target/arm/tcg/hflags.c
++++ b/target/arm/tcg/hflags.c
+@@ -6,6 +6,7 @@
+  * SPDX-License-Identifier: GPL-2.0-or-later
+  */
+ #include "qemu/osdep.h"
++#include "exec/rvstats.h"
+ #include "cpu.h"
+ #include "internals.h"
+ #include "cpu-features.h"
+@@ -363,6 +364,7 @@
+ void arm_rebuild_hflags(CPUARMState *env)
+ {
+     env->hflags = rebuild_hflags_internal(env);
++    rv_arm_jc_tag_update(env);
+ }
+ 
+ /*
+@@ -396,6 +398,7 @@
+     int fp_el = fp_exception_el(env, el);
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+     env->hflags = rebuild_hflags_a32(env, fp_el, mmu_idx);
++    rv_arm_jc_tag_update(env);
+ }
+ 
+ void HELPER(rebuild_hflags_a32)(CPUARMState *env, int el)
+@@ -404,6 +407,7 @@
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+ 
+     env->hflags = rebuild_hflags_a32(env, fp_el, mmu_idx);
++    rv_arm_jc_tag_update(env);
+ }
+ 
+ void HELPER(rebuild_hflags_a64)(CPUARMState *env, int el)
+--- a/target/arm/tcg/op_helper.c
++++ b/target/arm/tcg/op_helper.c
+@@ -419,9 +419,17 @@
+ 
+ void HELPER(cpsr_write)(CPUARMState *env, uint32_t val, uint32_t mask)
+ {
++    uint32_t before = env->uncached_cpsr;
++
+     cpsr_write(env, val, mask, CPSRWriteByInstr);
+-    /* TODO: Not all cpsr bits are relevant to hflags.  */
+-    arm_rebuild_hflags(env);
++    /*
++     * robot-emulator: of the CPSR, the hflags depend on the mode, the endianness, IL and PAN.
++     * A kernel masks and unmasks interrupts here tens of thousands of times a second.
++     */
++    if (!(rv_flags & RV_F_CPSR) ||
++        ((before ^ env->uncached_cpsr) & (CPSR_M | CPSR_E | CPSR_IL | CPSR_PAN))) {
++        arm_rebuild_hflags(env);
++    }
+ }
+ 
+ /* Write the CPSR for a 32-bit exception return */
+--- a/target/arm/vfp_helper.c
++++ b/target/arm/vfp_helper.c
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include "exec/rvstats.h"
+ #include "cpu.h"
+ #include "exec/helper-proto.h"
+ #include "internals.h"
+@@ -271,10 +272,86 @@
+     float_status *fpst = fpstp; \
+     return float64_ ## name(a, b, fpst); \
+ }
+-VFP_BINOP(add)
+-VFP_BINOP(sub)
+-VFP_BINOP(mul)
+-VFP_BINOP(div)
++#undef VFP_BINOP
++
++/*
++ * robot-emulator: a shorter way to the answer softfloat itself takes from the host's arithmetic
++ * (float32_gen2 and float64_gen2 in fpu/softfloat.c): inexact already raised, rounding to
++ * nearest, no flushing of inputs, operands zero or normal (a normal divisor), and a result
++ * that is normal and above the smallest normal. Then the host's result is softfloat's and
++ * no flag changes. In every other case softfloat decides, as before.
++ */
++static inline bool rv_fp_plain(const float_status *s)
++{
++    return (rv_flags & RV_F_FP) && (s->float_exception_flags & float_flag_inexact) &&
++           s->float_rounding_mode == float_round_nearest_even && !s->flush_inputs_to_zero;
++}
++
++#define RV_D_ABS(x)     ((x) & 0x7fffffffffffffffull)
++#define RV_D_MIN        0x0010000000000000ull
++#define RV_D_INF        0x7ff0000000000000ull
++#define RV_D_NORMAL(x)  (RV_D_ABS(x) - RV_D_MIN < RV_D_INF - RV_D_MIN)
++#define RV_D_ZON(x)     (RV_D_ABS(x) == 0 || RV_D_NORMAL(x))
++#define RV_D_RESULT(x)  (RV_D_ABS(x) - RV_D_MIN - 1 < RV_D_INF - RV_D_MIN - 1)
++#define RV_S_ABS(x)     ((x) & 0x7fffffffu)
++#define RV_S_MIN        0x00800000u
++#define RV_S_INF        0x7f800000u
++#define RV_S_NORMAL(x)  (RV_S_ABS(x) - RV_S_MIN < RV_S_INF - RV_S_MIN)
++#define RV_S_ZON(x)     (RV_S_ABS(x) == 0 || RV_S_NORMAL(x))
++#define RV_S_RESULT(x)  (RV_S_ABS(x) - RV_S_MIN - 1 < RV_S_INF - RV_S_MIN - 1)
++
++#define RV_BINOP(name, op, DIVISOR_D, DIVISOR_S) \
++dh_ctype_f16 VFP_HELPER(name, h)(dh_ctype_f16 a, dh_ctype_f16 b, void *fpstp) \
++{ \
++    float_status *fpst = fpstp; \
++    return float16_ ## name(a, b, fpst); \
++} \
++float32 VFP_HELPER(name, s)(float32 a, float32 b, void *fpstp) \
++{ \
++    float_status *fpst = fpstp; \
++    if (likely(rv_fp_plain(fpst) && RV_S_ZON(a) && DIVISOR_S(b))) { \
++        union { uint32_t i; float f; } x = { .i = a }, y = { .i = b }, r; \
++        r.f = x.f op y.f; \
++        if (likely(RV_S_RESULT(r.i))) { \
++            return r.i; \
++        } \
++    } \
++    return float32_ ## name(a, b, fpst); \
++} \
++float64 VFP_HELPER(name, d)(float64 a, float64 b, void *fpstp) \
++{ \
++    float_status *fpst = fpstp; \
++    if (likely(rv_fp_plain(fpst) && RV_D_ZON(a) && DIVISOR_D(b))) { \
++        union { uint64_t i; double f; } x = { .i = a }, y = { .i = b }, r; \
++        r.f = x.f op y.f; \
++        if (likely(RV_D_RESULT(r.i))) { \
++            return r.i; \
++        } \
++    } \
++    return float64_ ## name(a, b, fpst); \
++}
++RV_BINOP(add, +, RV_D_ZON, RV_S_ZON)
++RV_BINOP(sub, -, RV_D_ZON, RV_S_ZON)
++RV_BINOP(mul, *, RV_D_ZON, RV_S_ZON)
++RV_BINOP(div, /, RV_D_NORMAL, RV_S_NORMAL)
++#undef RV_BINOP
++
++#define VFP_BINOP(name) \
++dh_ctype_f16 VFP_HELPER(name, h)(dh_ctype_f16 a, dh_ctype_f16 b, void *fpstp) \
++{ \
++    float_status *fpst = fpstp; \
++    return float16_ ## name(a, b, fpst); \
++} \
++float32 VFP_HELPER(name, s)(float32 a, float32 b, void *fpstp) \
++{ \
++    float_status *fpst = fpstp; \
++    return float32_ ## name(a, b, fpst); \
++} \
++float64 VFP_HELPER(name, d)(float64 a, float64 b, void *fpstp) \
++{ \
++    float_status *fpst = fpstp; \
++    return float64_ ## name(a, b, fpst); \
++}
+ VFP_BINOP(min)
+ VFP_BINOP(max)
+ VFP_BINOP(minnum)

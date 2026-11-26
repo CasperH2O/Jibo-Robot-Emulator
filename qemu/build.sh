@@ -14,15 +14,22 @@ SYSROOT="$Q/sysroot"                      # unpacked -dev packages (kind qemu-bu
 LIB="$SYSROOT/usr/lib/x86_64-linux-gnu"
 mkdir -p "$Q/bin" "$Q/py"
 
-# Source, with our patches applied once.
+# Source, with our patches applied once, in order. Which ones are in is written down in the
+# source directory: a later patch changes the same files, so an earlier one can no longer be
+# recognised by trying to take it out. (A patch that changed needs a fresh source directory.)
 mkdir -p "$(dirname "$SRC")"
 [ -d "$SRC" ] || tar xf "$DATA/downloads/qemu-8.2.2.tar.xz" -C "$(dirname "$SRC")"
+APPLIED="$SRC/.robot-emu-patches"
+touch "$APPLIED"
 for change in "$HERE"/patches/*.patch; do
+  name="$(basename "$change")"
+  grep -qxF "$name" "$APPLIED" && continue
   if patch -d "$SRC" -p1 -N -s --dry-run < "$change" > /dev/null 2>&1; then
     patch -d "$SRC" -p1 -N -s < "$change"
   elif ! patch -d "$SRC" -p1 -R -s --dry-run < "$change" > /dev/null 2>&1; then
-    echo "qemu/patches/$(basename "$change") does not apply" >&2; exit 1
+    echo "qemu/patches/$name does not apply" >&2; exit 1
   fi
+  echo "$name" >> "$APPLIED"
 done
 
 # QEMU's configure wants pip and setuptools to make a virtual environment; their wheels are

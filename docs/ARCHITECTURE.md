@@ -107,7 +107,7 @@ let the robot's clock run slower than ours (`vhw.timescale=N`, `kernel/patches/t
 The bridge keeps the emulated hardware on the same slowed clock. The default is 4; the
 Phoenix profile uses 1, real time, which works with our own build of QEMU and with the audio
 service's speech enhancement off (`"audio": {"speech_enhancement": false}` in the profile; see
-[DEVIATIONS.md](DEVIATIONS.md)). At real time the robot's processors are about half idle at rest
+[DEVIATIONS.md](DEVIATIONS.md)). At real time the robot's processors are about 70% idle at rest
 with our QEMU, and a fifth idle with the distribution's. [PERFORMANCE.md](PERFORMANCE.md) says why.
 
 ### Guest agent protocol

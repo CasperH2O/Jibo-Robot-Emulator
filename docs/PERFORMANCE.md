@@ -2,49 +2,76 @@
 
 The Phoenix profile runs the virtual robot in **real time** (`"timescale": 1`, see
 [ARCHITECTURE.md](ARCHITECTURE.md)); until 2026-11-17 it ran in slow motion at time scale 2, and at
-1 it was unusable. What made the difference is not the host and not the guest but one thing in
-QEMU: its global lock. This file holds what was measured, what was changed, what turned out not
-to matter, and how to measure again. Add to it; do not rely on anyone's memory of it.
+1 it was unusable. What made the difference is not the host and not the guest but QEMU, in two
+rounds: its global lock (2026-11-17, `qemu/patches/0001`), which brought the robot to real time
+at rest, and then the lock again, how QEMU finds its translated code, and its page size
+(2026-11-26, `qemu/patches/0002`), which brought the robot's speech to real time on a quiet
+host. This file holds what was measured, what was changed, what turned out not to matter, and
+how to measure again. Add to it; do not rely on anyone's memory of it.
 
 All numbers are from one machine: a laptop with an Intel i7-1370P (20 threads) under Windows 11
 with WSL2, on mains power in "Best performance". QEMU 8.2.2, software emulation (TCG) with one
 host thread per emulated processor, machine `vexpress-a15` (four processors), guest kernel
 3.10.104. "Idle" is the share of the robot's four processors that the robot itself counts idle,
 in developer mode with no skill running, over two intervals of 60 s, ten minutes after start-up.
+The numbers of the second round are from one day (2026-11-26) on which the host itself was
+slower in the afternoon than in the evening, on mains power both times: where it matters both
+are given.
 
 ## Result
 
-| At time scale 1 | Distribution's QEMU (before) | Our QEMU (now) |
-|---|---|---|
-| Idle at rest | 20 to 24% | 47 to 49% |
-| Registry / system manager up (cold boot) | 103 / 132 s at time scale 2 | 23 / 46 s |
-| All services up | 450 to 730 s | 330 to 360 s |
-| QEMU's global lock taken | 250,000 times a second | 71,000 times a second |
-| A virtual processor's time waiting for that lock | 25 to 36% | 9 to 17% (the rest is real work) |
+| At time scale 1 | Distribution's QEMU (before) | Our QEMU, first round | Our QEMU, second round (now) |
+|---|---|---|---|
+| Idle at rest | 20 to 24% | 47 to 49% | 66 to 75% |
+| Registry / system manager up (cold boot) | 103 / 132 s at time scale 2 | 23 / 46 s | 21 / 39 s |
+| All services up | 450 to 730 s | 330 to 360 s | 168 to 240 s |
+| QEMU's global lock taken | 250,000 times a second | 71,000 times a second | 84,000 times a second |
+| A virtual processor's time waiting for that lock | 25 to 36% | 9 to 17% (the rest is real work) | 1.4 to 1.9% |
+| The sentence "Hello, I am a virtual robot." (1.7 s with time to spare), robot at rest | not measured | 3.5 to 4.0 s, 3 to 6 pauses | 1.8 to 2.1 s (evening), 2.2 to 2.6 s (afternoon), 1 pause: the comma |
 
 ### Against the criteria for real time
 
 | Criterion | Time scale 1 | Time scale 2 |
 |---|---|---|
-| `smoke/p0-boot.py` | passes (registry 23 s, system manager 46 s, clean shutdown 42 s) | not run now |
-| `smoke/p1-services.py` | passes (45 to 51% idle); right after a cold boot its swing check once failed on timing and now retries | not run now |
-| `smoke/p3-body.py` | **fails**: the wake word is not recognised in the robot's own voice, which comes out chopped | passes |
-| No audio overruns at rest | met: none in the four quiet minutes after start-up | none in 100 s under load |
-| A third idle at rest | met: 47 to 49% | 73% |
-| Speaking, moving and listening at once (`smoke/realtime.py`, developer mode) | **not met**: 20 to 32% idle; the wake word is heard (5 of 5) and the axes follow their animation to 90% of its travel, but the motor boards report a command time-out in 3 of 9 and 6 of 12 samples taken while moving, speech is stretched to 2.1 to 2.4 times its length with 3 to 8 pauses of 160 ms or more, and the audio service logs real overruns (4 to 12 xrun lines in 9 to 11 rounds) | met: 71 to 72% idle, speech 1.7 s with no pause, no xrun, no motor time-out, wake word heard 5 times in 5, every axis swings as animated |
+| `smoke/p0-boot.py` | passes (registry 21 s, system manager 39 s, every service 175 s, clean shutdown 49 to 60 s) | not run now |
+| `smoke/p1-services.py` | passes (every service after 168 s, 72% idle) | not run now |
+| `smoke/p3-body.py` | passes: the robot recognises its wake word in its own voice (it failed after the first round, when the voice came out chopped) | passes |
+| `smoke/fp-equal.py` | passes: the short way through floating-point arithmetic gives the same results and status flags as QEMU's own | not run |
+| No audio overruns at rest | met after the first round: none in the four quiet minutes after start-up. Second round: not measured apart; no xrun line at all in three of five runs of `smoke/realtime.py` | none in 100 s under load |
+| A third idle at rest | met: 66 to 75% | 73% |
+| Speaking, moving and listening at once (`smoke/realtime.py`, developer mode) | **met on a quiet host, with little to spare**: four of five runs in the evening passed every check: 64 to 67% idle, the sentence's median 1.88 to 1.96 s (2.0 s is allowed) with one pause, no xrun inside speech, no motor time-out, wake word heard 5 times in 5, every axis swings as animated. In the fifth run one round of ten went wrong (sentence 4.78 s with 12 pauses, xruns, motor time-outs in 3 of 10 samples). In the afternoon, the host slower, only the sentence's length failed: median 2.54 s. After the first round: not met, 20 to 32% idle, speech 2.1 to 2.4 times its length with 3 to 8 pauses, motor time-outs, audio overruns | met after the first round: 71 to 72% idle, speech 1.7 s with no pause, no xrun, no motor time-out, wake word heard 5 times in 5, every axis swings as animated |
 | The same in mode `normal` with a browser | **not run**: the Phoenix server was not running, and the first-contact sequence writes the robot's progress into it | not run |
 | Speech enhancement back on (bonus) | not tried. An estimate from the earlier measurement (64% of a processor at time scale 4): 2.6 processors of the old speed, about 1.6 now, and one thread cannot use more than one | not tried |
 
-So at time scale 1 the robot is usable at rest and for everything except speaking, and
-**speaking is what stands in the way**. Time scale 2 now has a large margin (71% idle under the
-same load, against 7% in mode `normal` before this work) and everything works.
+So at time scale 1 the robot is usable for everything, speaking included, **as long as the
+host has nothing else to do**: speech has about a tenth to spare, and the host's own speed
+varies by more than that. Time scale 2 has a large margin (71% idle under the same load after
+the first round, against 7% in mode `normal` before this work) and everything works.
 
-### Why speech does not keep up at time scale 1
+### Speech at time scale 1
 
 The speech service's synthesis runs on one emulated processor, so how fast it goes is how fast the
 host runs one thread of QEMU. `smoke/realtime.py` shows the symptom; these show the cause. The
 robot says "Hello, I am a virtual robot." (it spans 1.66 s when the host has time to spare, as at
-time scale 2):
+time scale 2). After the second round:
+
+| Situation at time scale 1 | The sentence spans | Pauses of 160 ms or more |
+|---|---|---|
+| Robot as it is at rest, evening (48 sentences) | 1.78 to 2.14 s, median 1.84 to 1.88 s | 1, the comma (3 times none) |
+| Robot speaking, moving and listening, evening (49 sentences, the one bad round left out) | 1.78 to 2.28 s, median 1.88 to 1.96 s | 1 |
+| Robot as it is at rest, afternoon (the host slower: every service up after 220 to 240 s, not 170) | 2.2 to 2.6 s | 1 |
+| Robot's other busy services frozen, afternoon | 2.0 s | 1 |
+| ... and two busy loops on the host, afternoon | 2.5 s | not noted |
+
+What the speech thread does with its time, on the second round's QEMU: its code is built without
+optimisation, every accessor a call and a return, so it has QEMU look up 18 to 20 million blocks
+a second; and about 28% of the thread is the C library's mathematics (exp, log, pow, sin, cos).
+What separates the afternoon from the evening is the host. With the robot's other services
+frozen the sentence was 2.0 s, and 2.5 s again with two busy loops added on the host: the
+laptop slows each thread when more of them are busy (fast cores held near 3.1 GHz; part of the
+emulator on the 1.9 GHz efficiency cores).
+
+After the first round (2026-11-17), for comparison:
 
 | Situation at time scale 1 | The sentence spans | Pauses of 160 ms or more |
 |---|---|---|
@@ -64,9 +91,9 @@ makes speech worse. The pauses are the speech service's own: it reports "xruns d
 recovering" during these sessions, and the audio service's playback underruns at the start and
 end of a session are normal, the ones in the middle are not.
 
-To speak smoothly at time scale 1 the robot needs about 2.2 times the speed per thread that this
-host gives it under load. QEMU's remaining cost (block lookup 35 to 37%, address translation 14%,
-see below) will not give that; a faster host, or less of the robot's own load, might.
+After the first round the robot needed about 2.2 times the speed per thread that this host gave
+it under load. The second round found most of that in QEMU after all: the lock, the block lookup
+and the page size (see The second round, below).
 
 ## How to measure
 
@@ -79,15 +106,22 @@ see below) will not give that; a faster host, or less of the robot's own load, m
   WSL2 has) and divides each thread's samples into kinds of work. `tools/rvmeasure.py <profile>
   SECONDS` prints, per virtual processor, how its time divides into running guest code, waiting
   for the global lock and sleeping in wait-for-interrupt, the rates of QEMU's counters, the robot's
-  own busy share, and which places in QEMU's source took the lock. Both need our QEMU build
-  (`qemu/build.sh`); the counters are in `qemu/patches/0001-robot-emu-speed.patch`.
+  own busy share, how long takers of the lock waited (four classes), and which places in QEMU's
+  source took the lock. Both need our QEMU build (`qemu/build.sh`); the counters are in
+  `qemu/patches`.
+- **One change against another, on one boot:** the changes of the second round each have a
+  switch. `RV_FLAGS` in QEMU's environment sets them at the start (a sum of 1 lock, 2 block
+  lookup, 4 floating point, 8 CPSR, 16 jump caches; 31, all on, when it is not set), and
+  `RV_PAGE_1K=1` keeps 1 KB pages. The monitor command `rv FLAGS` changes 1 to 8 while the
+  robot runs, which is the only comparison that the host's own variation does not spoil:
+  alternate the two settings several times and have the robot say its sentence under each.
 - **The host's own speed varies by 10% or more from one boot to the next** (boots took 330 to 460 s
   for the same code, longer when something else used the machine). Compare a change with a run
   of the same code, and never trust one interval. A single thread did 105 units of work a second
   on an idle machine, 65 to 69 with four busy and 41 with eight busy; Windows reports the fast
   cores at about 3.5 GHz with one busy and 2.85 GHz with four. All 20 logical processors were
   equally fast (67 to 80), so pinning QEMU's threads gains nothing.
-- A boot costs 5 to 9 minutes. Saving the running emulator with QEMU's `migrate` and starting it again
+- A boot costs 3 to 5 minutes (5 to 9 before the second round). Saving the running emulator with QEMU's `migrate` and starting it again
   did not work (the restored processors loop on the abort vector); do not plan on it.
 
 ## What was found
@@ -133,22 +167,52 @@ still counted busy. The host was not helping (a single thread loses a third of i
 four are busy). This explains the tripling and is consistent with all the numbers above; the lock
 waits at time scale 2 were not measured.
 
+### The second round (2026-11-26)
+
+With the lock out of the way in most places, where was the rest? Each of these is in
+`qemu/patches/0002-robot-emu-speed-2.patch` with a switch (see How to measure), and was measured
+against its absence on one boot. None changes what the robot can observe;
+[DEVIATIONS.md](DEVIATIONS.md) says why.
+
+| Change | What it measured (afternoon numbers) |
+|---|---|
+| **4 KB guest pages on the vexpress board.** Its processors have no smaller page, but QEMU settled the page size at its 1 KB minimum before the processors existed: four TLB entries to a guest page, and no direct jump between blocks that are not in the same 1 KB | With the rest: every service up after 220 s instead of 540 s that day; idle at rest +6 points; speech little |
+| **The global lock is tried for 50 µs before sleeping for it** (switch 1). The lock is held for a microsecond or so at a time, far less than it takes to wake a sleeping thread | The biggest single step. Lock waits from 12 to 24% of each processor's time to about 2%; the sentence 4.3 s to 3.3 s, pauses 10 to 2 |
+| **Short block lookup** (switch 2): the jump cache entry carries the block's flags and code address, so the common lookup reads one entry and nothing else | The speech thread's 18 to 20 million lookups a second each got shorter; 91 to 95% of all lookups go this way |
+| **Short floating-point add, subtract, multiply, divide** (switch 4), in exactly the cases where QEMU's softfloat itself uses the host's arithmetic, without the calls around it; and the helpers that touch no guest register are declared so | Small. `smoke/fp-equal.py`: results and FPSCR identical over 3.7 million operations in eight FPSCR states |
+| **A CPSR write recomputes QEMU's flags only when the mode, endianness, IL or PAN changed** (switch 8). The kernel masks and unmasks interrupts with such writes | 720,000 needless recomputations a second gone; the sentence 2.55 s to 2.25 s |
+| **The jump caches keep their contents** (switch 16): entries are marked with the address space they are for (CONTEXTIDR), or as the same in all of them (the page table's nG bit clear, for a block within one page), so a process switch no longer empties the cache; a block that ends no longer empties every processor's cache; a page flushed from the TLB takes only its own entries; 16,384 entries with a hash over the whole page number | Lookups that go the long way (the hash table) from 3.0 million a second to 1.1 million |
+
+Together, on one boot in the afternoon: the sentence from 4.3 s with 10 pauses to 2.2 to 2.6 s
+with 1; idle at rest from 42% to 66 to 71%; QEMU's host cores at rest from 2.5 to 2.7 down to 1.7
+to 1.8. In the evening the same build gave 1.8 to 2.1 s and 71 to 75% idle.
+
+Shutting down in the middle of start-up was looked at too, because `smoke/p0-boot.py` began to
+fail on it: a robot told to shut down while its system manager is launching the perception
+service does not finish (the stop scripts end the name server before the system manager, and
+the perception service waits on a socket). It does the same with every change of this round
+switched off; the faster start-up had only moved that moment under the check's fixed delay.
+The check now waits for the end of start-up before it asks.
+
 ### What was tried and did not matter
 
 Each of these was a hypothesis with a measurement behind it, kept here so nobody repeats it.
 
 | Change | Effect on idle at rest, same locking | Verdict |
 |---|---|---|
-| Jump cache 64K entries instead of 4K, entries checked against the TLB when used instead of emptied with it | hit rate 81% to 91%, table lookups halved; time in "block lookup" stayed at 35 to 37% of QEMU's | Dropped. The cost is cache misses on the blocks themselves, not hash chains |
+| Jump cache 64K entries instead of 4K, entries checked against the TLB when used instead of emptied with it | hit rate 81% to 91%, table lookups halved; time in "block lookup" stayed at 35 to 37% of QEMU's | Dropped. The cost is cache misses on the blocks themselves, not hash chains. (The second round's short lookup avoids reading the block, and then keeping the cache's contents did pay; 65,536 entries were again slower than 16,384) |
 | TLB contents kept per address-space number (what a Cortex-A15's TLB does) instead of flushed at each of 3,800 process switches a second | TLB fills fell by 20%; idle 48% against 49% | Dropped. Cost: it was wrong once (the robot's kernel mode is "EL3" in the secure state, table 7) and needs the guest's TLB invalidations carried to parked copies |
 | Guest RAM as ordinary anonymous memory, which can use huge pages (a file on `/dev/shm`, which the bridge reads the screen from, cannot) | idle 49% against 47 to 49% | Dropped |
 | QEMU built from source with zig instead of the distribution's gcc build | none: the first run of our build with upstream locking had 22% idle, the distribution's 24% | Kept only because the patch needs a source build |
 | Pinning QEMU's threads to host processors | all 20 logical processors equally fast | Not done |
 | Fewer, larger reads of the speaker recording by the guest agent (`vhw/init.c`) | see below | Kept: free |
+| Spinning instead of sleeping for QEMU's exclusive sections too (second round) | 0.5% | Dropped |
+| Windows told to prefer the fast cores (`powercfg`, processor settings `SCHEDPOLICY` and `SHORTSCHEDPOLICY` 2 instead of 5, on mains; second round) | the sentence at rest, 24 times each on one boot: median 1.88 s before, 1.84 s after; idle 71 to 75% and 67 to 75% | No clear effect: the difference is inside the spread of either |
 
-### Where QEMU's time goes now (at rest, time scale 1)
+### Where QEMU's time went after the first round (at rest, time scale 1)
 
-About 1.8 host cores, user-space samples by `perf`:
+About 1.8 host cores, user-space samples by `perf` (not taken again at rest after the second
+round, when QEMU used 1.6 to 1.8 host cores for a robot that is 70% idle instead of 48%):
 
 | Kind of work | Share |
 |---|---|
@@ -174,34 +238,41 @@ before its reads were enlarged.
 | Speech enhancement off in the profile | Its thread from 64% to 2% of a core |
 | The skill's WebGL drawn in the browser | 0.4 frames a second to 5 to 20; the robot no longer rasterises |
 | Virtio disk instead of an emulated SD card | Boot to the system manager 132 s to 72 s |
-| **Our QEMU: the global lock left out where it only made processors wait** (`qemu/patches`) | 21% to 47 to 49% idle at rest at time scale 1 |
+| **Our QEMU: the global lock left out where it only made processors wait** (`qemu/patches/0001`) | 21% to 47 to 49% idle at rest at time scale 1 |
+| **Our QEMU, second round** (`qemu/patches/0002`): 4 KB pages, the lock tried before sleeping, short block lookup, jump caches that keep their contents, fewer flag recomputations, short floating-point arithmetic | 47 to 49% to 66 to 75% idle at rest; the sentence from 3.5 to 4.0 s to 1.8 to 2.1 s on a quiet host; every service up in 3 to 4 minutes |
 | Counters in QEMU (`info jit`) | Made the above visible |
 
 ## What has not been tried
 
-Roughly from most to least promising for speech at time scale 1.
+For more room in speech at time scale 1 (it has about a tenth now, on a quiet host), roughly
+from most to least promising.
 
-1. **A faster path for what speech synthesis runs.** About 10 to 15% of QEMU's time on the
-   processor that runs it is floating-point helpers (`float32_mul`, `float64_add`, `gvec_fmla`),
-   one lane at a time; host vector instructions could do four. It would not be 2.2 times.
-2. **Fewer host threads, or less of them busy.** The robot at rest keeps four QEMU threads busy
-   plus the main loop (30% of a core); each thread the host can leave idle gives the others
-   speed. Fewer interrupts is one way (4,700 a second at rest, 3,500 of them the 1000 Hz tick of
-   the busy processors, each a lock acquisition for the interrupt controller and the timer
-   registers); a tick of 250 Hz would cut that, but the loopback sound cards' period timing
-   depends on the tick (`kernel/patches/hz-1000.patch`) and the robot's kernel runs at 1000: a
-   likeness cost.
-3. **The board serial ports.** The motor boards' reports reach the robot byte by byte through
+1. **The robot's C mathematics computed by the host.** About 28% of the speech thread is exp,
+   log, pow, sin and cos from the robot's C library, emulated instruction by instruction. QEMU
+   could recognise those functions and compute them natively, with correctly rounded results.
+   It is the one thing found that would give speech real room, and it is of a different kind
+   from everything above: it replaces robot code instead of emulating it, and its results
+   differ in the last bit wherever the robot's own library does not round correctly. A
+   decision, not an optimisation; not taken.
+2. **Block lookup and floating-point arithmetic inline in the translated code**, instead of a
+   call to a helper each: perhaps 5 to 7% each for the speech thread (an estimate).
+3. **The TLB kept per address space.** QEMU refills its TLB 600,000 to 750,000 times a second,
+   much of it after process switches. The first round tried one form of it and dropped it (see
+   What was tried); with lookups cheaper it is a larger share of what is left.
+4. **The board serial ports.** The motor boards' reports reach the robot byte by byte through
    a PL011 serial port, two device accesses and a lock acquisition each: 22,000 a second on one
    virtual processor. A different serial device with a buffer would cut that.
-4. **Block lookup.** 35 to 37% of QEMU's time is following indirect jumps and calls across
-   pages; direct chaining across pages is unsafe in QEMU's system mode. A per-call-site cache is
-   the shape of a fix. (A bigger jump cache did not help; see above.)
-5. **A fractional time scale** (1.5): the kernel patch takes a whole number. Speech needs about
-   2.2 at time scale 1 against what the host gives it under load, so 1.5 would still stutter.
-6. **Hardware that runs the robot's code directly.** On an ARM host whose processor can run
+5. **Fewer host threads, or less of them busy.** Each thread the host can leave idle gives the
+   others speed. Fewer interrupts is one way (4,700 a second at rest after the first round,
+   3,500 of them the 1000 Hz tick of the busy processors); a tick of 250 Hz would cut that, but
+   the loopback sound cards' period timing depends on the tick (`kernel/patches/hz-1000.patch`)
+   and the robot's kernel runs at 1000: a likeness cost.
+6. **A fractional time scale** (1.25): the kernel patch takes a whole number. It would give
+   speech its room on any day, at the price of not being real time.
+7. **Hardware that runs the robot's code directly.** On an ARM host whose processor can run
    32-bit guests under KVM the robot needs no emulation at all.
-7. **Speech enhancement.** See the table above: not feasible at this speed.
+8. **Speech enhancement.** Not tried again. After the first round the estimate was 1.6
+   processors for a thread that cannot use more than one.
 
 ## What real time has to mean
 
@@ -209,6 +280,9 @@ Time scale 1 in the profile, and then: `smoke/p0-boot.py`, `p1-services.py`, `p3
 no audio overruns at rest; with a browser drawing, the main skill gets through first-contact (it
 speaks, moves and listens at once) without the watchdog, motion or sound suffering; and there is
 idle time left at rest, a third. `smoke/realtime.py` checks the speaking, moving and listening
-without the browser and the cloud (and with them, in mode `normal`). At time scale 1: `p0` and
-`p1` pass, `p3` does not, there are no overruns at rest, half the processor time is free at rest,
-and speaking, moving and listening at once is not met because of speech. See the table above.
+without the browser and the cloud (and with them, in mode `normal`). At time scale 1, after the first
+round: `p0` and `p1` passed, `p3` did not, there were no overruns at rest, half the processor
+time was free at rest, and speaking, moving and listening at once was not met because of speech.
+After the second: `p0`, `p1` and `p3` pass, 66 to 75% of the processor time is free at rest, and
+speaking, moving and listening at once is met on a quiet host with little to spare. Mode
+`normal` with a browser and a cloud has still not been run. See the table above.
