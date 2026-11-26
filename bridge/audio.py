@@ -17,7 +17,8 @@ import asyncio
 
 SPEAKER_RATE, SPEAKER_CHANNELS = 48000, 2
 MIC_RATE, MIC_CHANNELS, MICROPHONES = 16000, 8, 6
-SPEAKER_KEEP = 120 * SPEAKER_RATE * SPEAKER_CHANNELS * 2  # bytes: the last two minutes
+FRAME = 2 * SPEAKER_CHANNELS  # bytes in one speaker frame
+SPEAKER_KEEP = 120 * SPEAKER_RATE * FRAME  # bytes: the last two minutes
 RECORD = f'arecord -q -D hw:TLV320DAC3100,1 -t raw -f S16_LE -r {SPEAKER_RATE} -c {SPEAKER_CHANNELS}'
 PLAY = f'aplay -q -D hw:ADC,1 -t raw -f S16_LE -r {MIC_RATE} -c {MIC_CHANNELS}'
 
@@ -27,11 +28,17 @@ class Audio:
         self.agent, self.timescale = agent, timescale
         self.speaker = bytearray()
         self.speaker_start = 0  # position of speaker[0] in everything recorded so far
+        self._partial = b''     # the start of a frame whose rest has not arrived yet
         self.heard = asyncio.Queue()  # microphone audio waiting to be played to the robot
 
     # -- speaker ---------------------------------------------------------------------------
     def _recorded(self, data):
-        self.speaker += data
+        # Whole frames only: a recording that ends in the middle of one (it is started again
+        # below) must not leave everything after it half a frame out of step.
+        data = self._partial + data
+        whole = len(data) - len(data) % FRAME
+        self._partial = data[whole:]
+        self.speaker += data[:whole]
         excess = len(self.speaker) - SPEAKER_KEEP
         if excess > 0:
             del self.speaker[:excess]
@@ -43,7 +50,7 @@ class Audio:
         if position < 0 or position > end:
             position = end  # a new listener starts at "now"
         position = max(position, self.speaker_start)
-        position -= position % (2 * SPEAKER_CHANNELS)
+        position -= position % FRAME
         offset = position - self.speaker_start
         return position, bytes(self.speaker[offset:offset + limit])
 
@@ -51,6 +58,7 @@ class Audio:
         """Keep recording the speaker card's other end."""
         while True:
             try:
+                self._partial = b''
                 job = self.agent.start(RECORD, on_output=self._recorded)
                 await job.done
             except ConnectionError:
