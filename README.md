@@ -49,9 +49,10 @@ Things to know:
 
 - **The robot runs in real time in the Phoenix profile, if you built our QEMU** (`qemu/build.sh`):
   about 70% of its processor time is free at rest. Its speech synthesis keeps up with little to
-  spare: on a host that is busy with something else its sentences stretch and get pauses. For a
-  robot that must talk smoothly whatever else the host does, and with the distribution's QEMU,
-  set `"timescale": 2` in the profile (the robot's clock then runs slower than yours and
+  spare: on a host that is busy with something else its sentences stretch and get pauses, and
+  in mode `normal`, with the main skill running, they take about one and a half times their
+  length. For a robot that must talk smoothly there or whatever else the host does, and with
+  the distribution's QEMU, set `"timescale": 2` in the profile (the robot's clock then runs slower than yours and
   everything takes twice as long).
   Emulated processors are several times slower than the robot's, and its software has to keep
   up with its own clock. All services are up three to four minutes after `start`; the very first boot of

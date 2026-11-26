@@ -40,7 +40,7 @@ are given.
 | No audio overruns at rest | met after the first round: none in the four quiet minutes after start-up. Second round: not measured apart; no xrun line at all in three of five runs of `smoke/realtime.py` | none in 100 s under load |
 | A third idle at rest | met: 66 to 75% | 73% |
 | Speaking, moving and listening at once (`smoke/realtime.py`, developer mode) | **met on a quiet host, with little to spare**: four of five runs in the evening passed every check: 64 to 67% idle, the sentence's median 1.88 to 1.96 s (2.0 s is allowed) with one pause, no xrun inside speech, no motor time-out, wake word heard 5 times in 5, every axis swings as animated. In the fifth run one round of ten went wrong (sentence 4.78 s with 12 pauses, xruns, motor time-outs in 3 of 10 samples). In the afternoon, the host slower, only the sentence's length failed: median 2.54 s. After the first round: not met, 20 to 32% idle, speech 2.1 to 2.4 times its length with 3 to 8 pauses, motor time-outs, audio overruns | met after the first round: 71 to 72% idle, speech 1.7 s with no pause, no xrun, no motor time-out, wake word heard 5 times in 5, every axis swings as animated |
-| The same in mode `normal` with a browser | **not run**: the Phoenix server was not running, and the first-contact sequence writes the robot's progress into it | not run |
+| The same in mode `normal` with a browser | **not met** (2026-11-26, registered with a Phoenix server on this machine, a stand-in for the page attached from the boot on and drawing 49 frames a second). At rest with the main skill on the screen: 40% idle. `smoke/realtime.py`, two runs, the first of which starts first-contact: 22 and 26% idle; the sentence's median 2.56 and 2.38 s with one pause (the first two sentences of the first run 9.4 and 7.2 s); motor time-outs in 3 of 10 samples and in none; 9 and 13 xrun lines, in the second run among them a kind the check does not allow; wake word heard 5 times in 5 both times; every axis swings | not run |
 | Speech enhancement back on (bonus) | **not met; measured 2026-11-26** on one boot with it on and one with it off, the same evening. On: its thread takes 85% of one processor at rest (64% at time scale 4 before the speed work, which would be 2.6 processors at real time), idle at rest 51% instead of 74%, and the audio service logs an overrun or underrun about 29 times a second (11,741 lines in the first seven minutes, against 13). `smoke/realtime.py`: 44% idle, the sentence's median 2.14 s with two pauses, wake word heard 0 times in 5, 3,464 xrun lines; motors and axes as they should be. Off, 14 minutes later: every check passed (66% idle, 1.84 s, one pause, 5 in 5, 1 xrun line) | not tried |
 
 So at time scale 1 the robot is usable for everything, speaking included, **as long as the
@@ -63,12 +63,12 @@ time scale 2). After the second round:
 | Robot's other busy services frozen, afternoon | 2.0 s | 1 |
 | ... and two busy loops on the host, afternoon | 2.5 s | not noted |
 
-Speech also gets slower while a boot lasts. On the evening of 2026-11-26 the first run of
-`smoke/realtime.py` after a boot gave a median of 1.84 s (1.98 s on another boot), and runs
-ten to twenty-five minutes later 2.04 to 2.24 s, whichever of two versions of the bridge was
-running (they were alternated: 1.98, 2.14, 2.24 s against 2.10, 2.20, 2.20 s). Whether that is
-the laptop warming up or something in the robot was not looked into; a check that must pass
-is best run first.
+One evening's spread, 2026-11-26, sixteen runs of `smoke/realtime.py` on five boots: medians
+from 1.84 to 2.24 s, with 58 to 67% idle. The three fastest (1.84, 1.84 and 1.98 s) were each
+the first thing asked of a robot after its boot; runs later in a boot, or after other checks,
+gave 2.02 to 2.24 s. It is not the bridge: two versions of it, alternated on one boot, gave
+2.06, 2.04, 2.06 s and 2.02, 2.04, 2.06 s. Whether it is the laptop or something earlier work
+leaves behind in the robot was not looked into.
 
 What the speech thread does with its time, on the second round's QEMU: its code is built without
 optimisation, every accessor a call and a return, so it has QEMU look up 18 to 20 million blocks
@@ -297,4 +297,5 @@ round: `p0` and `p1` passed, `p3` did not, there were no overruns at rest, half 
 time was free at rest, and speaking, moving and listening at once was not met because of speech.
 After the second: `p0`, `p1` and `p3` pass, 66 to 75% of the processor time is free at rest, and
 speaking, moving and listening at once is met on a quiet host with little to spare. Mode
-`normal` with a browser and a cloud has still not been run. See the table above.
+`normal` with a browser and a cloud was run on 2026-11-26 and is not met: with the main skill running the robot
+has 40% idle at rest, and its speech takes 1.4 to 1.5 times its length. See the table above.
