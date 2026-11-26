@@ -253,7 +253,8 @@ from most to least promising.
    It is the one thing found that would give speech real room, and it is of a different kind
    from everything above: it replaces robot code instead of emulating it, and its results
    differ in the last bit wherever the robot's own library does not round correctly. A
-   decision, not an optimisation; not taken.
+   decision, not an optimisation. Decided against for now (2026-11-26): robot code is not
+   replaced.
 2. **Block lookup and floating-point arithmetic inline in the translated code**, instead of a
    call to a helper each: perhaps 5 to 7% each for the speech thread (an estimate).
 3. **The TLB kept per address space.** QEMU refills its TLB 600,000 to 750,000 times a second,
