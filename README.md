@@ -36,6 +36,9 @@ scripts/emu phoenix shell      # interactive root shell (Ctrl-] leaves)
 scripts/emu phoenix stop       # a clean shutdown; it waits for a robot that is still starting up
 ```
 
+A robot that restarts itself (`reboot`, or its updater) comes back by itself, from the root
+partition its bootloader settings name.
+
 Once it is stopped, `scripts/emu phoenix snapshot fresh` keeps the disk as it is, and
 `scripts/emu phoenix restore fresh` puts it back later (`snapshots` lists them, `forget` deletes
 one): a snapshot taken right after `build-disk` is a factory reset in half a minute. On a
@@ -49,9 +52,10 @@ charger. `smoke/p0-boot.py`, `p1-services.py`, `p2-screen.py`, `p2-forwarding.py
 `p3-body.py` (each with the profile name, here `phoenix`) run the gate checks on a robot,
 `smoke/realtime.py` checks that it speaks, moves and listens at once without falling behind,
 `smoke/handling.py` that it notices being turned, tipped, dropped, touched and unplugged,
-`smoke/skill-install.py` that a skill can be installed, started and removed, and
+`smoke/skill-install.py` that a skill can be installed, started and removed,
+`smoke/p6-update.py` that the robot's own updater installs an OS update and restarts into it, and
 `smoke/fp-equal.py` that our QEMU's shorter floating-point arithmetic changes no result;
-`smoke/cloud-gateway.py` and `smoke/gl-state.py` need no robot.
+`smoke/cloud-gateway.py`, `smoke/gl-state.py` and `smoke/bootloader.py` need no robot.
 
 Things to know:
 

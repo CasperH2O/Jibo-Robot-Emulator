@@ -1,0 +1,91 @@
+The robot's eMMC chip has two small boot areas besides its main storage, /dev/mmcblk0boot0 and
+/dev/mmcblk0boot1, write-protected until their force_ro file is cleared. The robot keeps its
+bootloader's settings in the second: which root partition to start, and the count of starts
+since an update. Each is a virtio disk of its own here. A disk whose serial number is one of the
+robot's device names gets that name, so the names do not depend on the order the disks are found
+in, and a boot area gets the force_ro file and starts write-protected.
+
+--- a/drivers/block/virtio_blk.c	2026-11-26 23:15:41.128868625 +0100
++++ b/drivers/block/virtio_blk.c	2026-11-26 23:15:41.132468625 +0100
+@@ -680,11 +680,36 @@
+ 	__ATTR(cache_type, S_IRUGO|S_IWUSR,
+ 	       virtblk_cache_type_show, virtblk_cache_type_store);
+ 
++#ifdef CONFIG_VHW_BOARD
++/* robot-emulator: the write protection of an eMMC boot area, as the MMC driver offers it. */
++static ssize_t vhw_force_ro_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%d\n", get_disk_ro(dev_to_disk(dev)));
++}
++
++static ssize_t vhw_force_ro_store(struct device *dev, struct device_attribute *attr,
++				  const char *buf, size_t count)
++{
++	unsigned long value;
++
++	if (kstrtoul(buf, 0, &value))
++		return -EINVAL;
++	set_disk_ro(dev_to_disk(dev), value != 0);
++	return count;
++}
++
++static const struct device_attribute dev_attr_force_ro =
++	__ATTR(force_ro, S_IRUGO | S_IWUSR, vhw_force_ro_show, vhw_force_ro_store);
++#endif
++
+ static int virtblk_probe(struct virtio_device *vdev)
+ {
+ 	struct virtio_blk *vblk;
+ 	struct request_queue *q;
+ 	int err, index;
++#ifdef CONFIG_VHW_BOARD
++	bool vhw_boot_area = false;
++#endif
+ 	int pool_size;
+ 
+ 	u64 cap;
+@@ -764,6 +789,21 @@
+ 	vblk->disk->major = major;
+ 	vblk->disk->first_minor = index_to_minor(index);
+ 	vblk->disk->private_data = vblk;
++#ifdef CONFIG_VHW_BOARD
++	{
++		/*
++		 * robot-emulator: a disk whose serial number is the name of one of the robot's
++		 * storage devices (mmcblk0, mmcblk0boot0, mmcblk0boot1) gets that name,
++		 * whatever the order the disks are found in.
++		 */
++		char *id = kzalloc(VIRTIO_BLK_ID_BYTES + 1, GFP_KERNEL);
++
++		if (id && !virtblk_get_id(vblk->disk, id) && !strncmp(id, "mmcblk", 6))
++			strlcpy(vblk->disk->disk_name, id, DISK_NAME_LEN);
++		kfree(id);
++		vhw_boot_area = strstr(vblk->disk->disk_name, "boot") != NULL;
++	}
++#endif
+ 	vblk->disk->fops = &virtblk_fops;
+ 	vblk->disk->driverfs_dev = &vdev->dev;
+ 	vblk->index = index;
+@@ -841,10 +881,22 @@
+ 	if (!err && opt_io_size)
+ 		blk_queue_io_opt(q, blk_size * opt_io_size);
+ 
++#ifdef CONFIG_VHW_BOARD
++	/* robot-emulator: an eMMC boot area cannot be written until force_ro is cleared. */
++	if (vhw_boot_area)
++		set_disk_ro(vblk->disk, 1);
++#endif
+ 	add_disk(vblk->disk);
+ 	err = device_create_file(disk_to_dev(vblk->disk), &dev_attr_serial);
+ 	if (err)
+ 		goto out_del_disk;
++#ifdef CONFIG_VHW_BOARD
++	if (vhw_boot_area) {
++		err = device_create_file(disk_to_dev(vblk->disk), &dev_attr_force_ro);
++		if (err)
++			goto out_del_disk;
++	}
++#endif
+ 
+ 	if (virtio_has_feature(vdev, VIRTIO_BLK_F_CONFIG_WCE))
+ 		err = device_create_file(disk_to_dev(vblk->disk),

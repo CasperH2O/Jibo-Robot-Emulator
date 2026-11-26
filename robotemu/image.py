@@ -18,7 +18,7 @@ def load_profile(name):
     path = PROFILES / f'{name}.json'
     if not path.exists():
         raise SystemExit(f'No profile {name!r} in {PROFILES}')
-    return json.loads(path.read_text())
+    return {**json.loads(path.read_text()), 'file': name}  # the name to load it by again
 
 
 def image_dir(profile):

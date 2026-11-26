@@ -137,6 +137,8 @@ def build(profile, force=False):
             if part['image']:
                 _copy_sparse(sources[part['image']], disk, part['start'], part['size'])
     partial.replace(disk_path)
+    for area in BOOT_AREAS:  # a factory-fresh robot has no bootloader settings of its own yet
+        (target / f'{area}.img').unlink(missing_ok=True)
     (target / 'body.json').unlink(missing_ok=True)  # derived from the image; made again at start
     (target / 'disk.json').write_text(json.dumps({
         'profile': profile['name'], 'image': profile['image']['id'], 'mode': profile['mode'],
@@ -145,6 +147,9 @@ def build(profile, force=False):
 
 
 # -- snapshots: copies of a virtual robot's whole disk, to go back to ---------------------------
+BOOT_AREAS = ('boot0', 'boot1')  # the eMMC chip's boot areas, files of their own (robotemu/boot.py)
+
+
 def _copy_disk(source, target):
     """Copy a disk file, leaving out the stretches nothing was ever written to (most of it)."""
     partial = target.with_name(target.name + '.part')
@@ -184,6 +189,12 @@ def snapshot(profile, name, force=False):
         raise SystemExit(f'There is a snapshot {name!r} already; pass --force to replace it.')
     target.parent.mkdir(exist_ok=True)
     _copy_disk(source, target)
+    for area in BOOT_AREAS:  # the bootloader's settings belong to the disk's state
+        kept = target.with_suffix(f'.{area}')
+        if (source.parent / f'{area}.img').exists():
+            shutil.copyfile(source.parent / f'{area}.img', kept)
+        else:
+            kept.unlink(missing_ok=True)
     target.with_suffix('.json').write_text(json.dumps(
         {'name': name, 'taken': time.strftime('%Y-%m-%d %H:%M:%S'),
          'image': json.loads((vm_dir(profile) / 'disk.json').read_text()).get('image')}, indent=2) + '\n')
@@ -196,6 +207,12 @@ def restore(profile, name):
     if not source.exists():
         raise SystemExit(f'No snapshot {name!r}; scripts/emu {profile["name"]} snapshots lists them.')
     _copy_disk(source, vm_dir(profile) / 'disk.img')
+    for area in BOOT_AREAS:  # a snapshot without them was taken of a robot that never wrote any
+        kept, live = source.with_suffix(f'.{area}'), vm_dir(profile) / f'{area}.img'
+        if kept.exists():
+            shutil.copyfile(kept, live)
+        else:
+            live.unlink(missing_ok=True)
     (vm_dir(profile) / 'body.json').unlink(missing_ok=True)  # derived from the disk's image
     return source
 
@@ -205,7 +222,8 @@ def forget(profile, name):
     if not target.exists():
         raise SystemExit(f'No snapshot {name!r}.')
     target.unlink()
-    target.with_suffix('.json').unlink(missing_ok=True)
+    for suffix in ('.json', *(f'.{area}' for area in BOOT_AREAS)):
+        target.with_suffix(suffix).unlink(missing_ok=True)
 
 
 def snapshots(profile):

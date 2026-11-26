@@ -196,6 +196,41 @@ class Agent:
         return status, b''.join(job.output).decode(errors='replace')
 
 
+async def watch_power(restart):
+    """Start the robot again when it restarts itself.
+
+    The emulator's QEMU ends at a restart asked for by the robot (the launcher must choose the root
+    partition anew, as the bootloader would), and says on its event monitor why it ends. A
+    restart of the robot's own doing is followed by the launcher's command; a shutdown, or an
+    end from outside, is not."""
+    while True:
+        try:
+            reader, writer = await asyncio.open_unix_connection('events.sock')
+        except OSError:
+            await asyncio.sleep(0.5)
+            continue
+        again = False
+        try:
+            await reader.readline()  # the monitor's greeting
+            writer.write(b'{"execute": "qmp_capabilities"}\n')
+            while line := await reader.readline():
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get('event') == 'SHUTDOWN':
+                    again = event.get('data', {}).get('reason') == 'guest-reset'
+        except OSError:
+            pass
+        writer.close()
+        if again and restart:
+            log('power: the robot restarts itself')
+            await asyncio.sleep(1)  # until that QEMU has gone
+            process = await asyncio.create_subprocess_shell(restart, stdin=asyncio.subprocess.DEVNULL)
+            log(f'power: started again ({await process.wait()})')
+        await asyncio.sleep(0.5)
+
+
 HOST_ADDRESS = '172.24.84.1'  # how connections from this machine look to the robot
 LET_HOST_IN = (f'iptables -C INPUT -s {HOST_ADDRESS} -j ACCEPT 2>/dev/null '
                f'|| iptables -I INPUT -s {HOST_ADDRESS} -j ACCEPT')
@@ -491,6 +526,7 @@ async def main():
     parser.add_argument('--ram', default='', help="the file holding the emulator's memory, to read the screen from")
     parser.add_argument('--timescale', type=float, default=1.0,
                         help="how many times slower than real time the emulator's clock runs")
+    parser.add_argument('--restart', default='', help='the command that starts the robot again after a restart of its own')
     parser.add_argument('--no-gl-forwarding', action='store_true',
                         help="leave the skill's WebGL to the robot's software renderer")
     args = parser.parse_args()
@@ -526,6 +562,7 @@ async def main():
     log(f'serving http://127.0.0.1:{args.port}/state, time scale {TIMESCALE:g}')
     async with server:
         await asyncio.gather(*(serve_port(port) for port in ports), watch_screen(agent, screen),
+                             watch_power(args.restart),
                              keep_host_reachable(agent), *([gateway.serve()] if gateway else []),
                              *([forwarder.serve()] if forwarder else []),
                              audio.serve_speaker(), audio.serve_microphones(), agent.serve(

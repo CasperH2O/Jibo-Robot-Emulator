@@ -89,19 +89,20 @@ def _x_server(content, _profile, _timescale):
     return text.encode()
 
 
-# partition, path inside it, path in the running robot, change (returns None for "leave it")
+# partition ('root' is the root partition the robot starts from), path inside it, path in the
+# running robot, change (returns None for "leave it")
 OVERRIDES = (
     ('services', '/etc/jibo-system-manager.json', '/usr/local/etc/jibo-system-manager.json', _system_manager),
     ('services', '/etc/jibo-identity-service.json', '/usr/local/etc/jibo-identity-service.json', _identity),
     ('services', '/etc/jibo-lps-service.json', '/usr/local/etc/jibo-lps-service.json', _perception),
     ('services', '/etc/jibo-audio-service.json', '/usr/local/etc/jibo-audio-service.json', _audio),
-    ('rootfsA', '/etc/ntp.conf', '/etc/ntp.conf', _time_servers),
-    ('rootfsA', '/etc/X11/xorg.conf', '/etc/X11/xorg.conf', _x_server),
+    ('root', '/etc/ntp.conf', '/etc/ntp.conf', _time_servers),
+    ('root', '/etc/X11/xorg.conf', '/etc/X11/xorg.conf', _x_server),
 )
 
 
 # Where the robot mounts its partitions (its /etc/fstab), longest path first.
-MOUNTS = (('/usr/local', 'services'), ('/var', 'var'), ('/opt', 'skills'), ('', 'rootfsA'))
+MOUNTS = (('/usr/local', 'services'), ('/var', 'var'), ('/opt', 'skills'), ('', 'root'))
 
 
 def read(profile, partition, path, missing_ok=False):
@@ -119,27 +120,27 @@ def read(profile, partition, path, missing_ok=False):
     return result.stdout
 
 
-def read_robot(profile, path, missing_ok=False):
-    """A file's content by its path in the running robot."""
+def read_robot(profile, path, missing_ok=False, root='rootfsA'):
+    """A file's content by its path in the running robot, which starts from partition `root`."""
     prefix, partition = next(mount for mount in MOUNTS if path.startswith(mount[0] + '/'))
-    return read(profile, partition, path[len(prefix):], missing_ok)
+    return read(profile, root if partition == 'root' else partition, path[len(prefix):], missing_ok)
 
 
-def build(profile, timescale):
-    """{path in the running robot: new content} for this emulator."""
+def build(profile, timescale, root='rootfsA'):
+    """{path in the running robot: new content} for this emulator, started from partition `root`."""
     files = {}
     for partition, path, target, change in OVERRIDES:
-        content = change(read(profile, partition, path), profile, timescale)
+        content = change(read(profile, root if partition == 'root' else partition, path), profile, timescale)
         if content is not None:
             files[target] = content
     # The certificate authority of this emulator's cloud gateway, added to the robot's trust files.
-    files.update(cloud.trust(profile, lambda path: read_robot(profile, path)))
+    files.update(cloud.trust(profile, lambda path: read_robot(profile, path, root=root)))
     return files
 
 
-def seeds(profile):
+def seeds(profile, root='rootfsA'):
     """{path on the robot's var partition: (text, mode)}: per-robot state the profile sets."""
-    return cloud.state(profile, lambda path: read_robot(profile, path, missing_ok=True))
+    return cloud.state(profile, lambda path: read_robot(profile, path, missing_ok=True, root=root))
 
 
 def additions(_profile):

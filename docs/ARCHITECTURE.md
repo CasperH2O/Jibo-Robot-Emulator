@@ -80,22 +80,22 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Touchscreen, power button | `/dev/input/event1`, `event0` through uinput | Guest agent injects events, repeating a held finger as a panel does | Clicks on the picture; a button | Works: a touch starts the robot's first-contact |
 | 2 cameras + GPU image pipeline | Nothing | None: perception runs without cameras | none | Set aside: the image pipeline is robot code that needs the graphics processor |
 | Wi-Fi | `eth0` on QEMU's user network | none | none | Works (P0) |
-| Bootloader, A/B slots | Direct kernel boot | Launcher picks the root partition per boot | none | P6 |
+| Bootloader, two root partitions | Direct kernel boot; the eMMC chip's boot areas `/dev/mmcblk0boot0` and `boot1` as virtio disks | The launcher does the bootloader's part at each start (`robotemu/boot.py`): it reads the settings the robot keeps in the second boot area, counts the start of an OS on trial, and starts from the root partition they name. When the robot restarts itself, the bridge has the launcher start it again | none | Works (P6): the robot's own updater installs on the other root partition and the robot restarts into it (`smoke/p6-update.py`) |
 | Cloud | Its usual host names, over TLS | None in this repository. When a profile maps the names to servers of yours, a gateway in the bridge (`bridge/cloud.py`) carries the connections there | none | Works: the robot's services reach a local Phoenix and the main skill shows the eye |
 
 ## The pieces we own
 
 | Piece | Where | What it does |
 |---|---|---|
-| Launcher | `robotemu/`, `scripts/` | Fetches and unpacks an image, builds the disk, starts and stops QEMU and the bridge (a stop waits for the end of the robot's start-up), keeps and restores snapshots of the disk, installs and starts skills through the robot's system manager |
-| Kernel | `kernel/` | Upstream 3.10.104 configuration, two stand-in drivers (`stubs/`), five small patches (`patches/`) |
+| Launcher | `robotemu/`, `scripts/` | Fetches and unpacks an image, builds the disk, starts and stops QEMU and the bridge (a stop waits for the end of the robot's start-up), chooses the root partition as the bootloader would, keeps and restores snapshots of the disk, installs and starts skills through the robot's system manager |
+| Kernel | `kernel/` | Upstream 3.10.104 configuration, two stand-in drivers (`stubs/`), six small patches (`patches/`) |
 | Software OpenGL | `gl/` | Builds Mesa's off-screen renderer for the skill runtime |
 | Built-in page | `web/` | The robot's screen and body in a browser, served by the bridge. `gl-robot.js` is the script that reports a skill's WebGL calls from inside the robot; `gl.js` carries them out in the page |
 | WebGL forwarding | `bridge/gl.py`, `bridge/gl_state.py`, `bridge/ws.py` | Puts the reporting script into the skill's pages, passes the calls to the browsers, and keeps what each context holds so a browser can join at any time |
 | QEMU | `qemu/` | QEMU 8.2.2 from its pinned source with one patch (counters, and the global lock left out where it only made the virtual processors wait), built by `qemu/build.sh`; the launcher uses it when it exists |
 | Init and guest agent | `vhw/init.c` | Runs before the robot's init: names devices, mounts configuration overrides and added files, creates the input devices, serves a root shell, and carries out the bridge's requests inside the robot |
 | Configuration overrides | `robotemu/overrides.py` | The few settings an emulator must change and the files it must add, computed from the emulator's disk at each start |
-| Bridge | `bridge/` | On the host: emulated motor boards, the inertial sensor's reading, sound, screen, touch, the browser's API, command execution in the guest, and the gateway to the profile's cloud |
+| Bridge | `bridge/` | On the host: the robot's restart when it asks for one, emulated motor boards, the inertial sensor's reading, sound, screen, touch, the browser's API, command execution in the guest, and the gateway to the profile's cloud |
 | Cloud settings | `robotemu/cloud.py` | From the profile's `cloud` section: the gateway's certificate authority, the robot's trust files with it appended, the hosts file and keys for the robot's own state |
 | Gate checks | `smoke/` | One scripted check per phase |
 
@@ -185,3 +185,7 @@ A raw image with a GPT partition table, attached as a virtio disk that our kerne
 | p4 | services | `/usr/local` | read-only |
 | p5 | var | `/var` | per-robot state |
 | p6 | skills | `/opt` | skills, photos, home directories |
+
+Beside it, two files of 4 MiB each are the eMMC chip's boot areas (`boot0.img`, `boot1.img`,
+`mmcblk0boot0` and `mmcblk0boot1` in the robot). The robot keeps its bootloader's settings in the
+last 8 KiB of the second. A snapshot holds all three.

@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import cloud, disk, initramfs, overrides
+from . import boot, cloud, disk, initramfs, overrides
 from .paths import REPO, SYSTEM
 
 # Our own build of QEMU (qemu/build.sh), when there is one: it runs the robot more than twice as
@@ -115,7 +115,7 @@ class Emulator:
             return 'busy'  # the process is there but did not answer just now
 
     # -- lifecycle -------------------------------------------------------------------------
-    def argv(self, cpus=4, memory=2048):
+    def argv(self, root=1, cpus=4, memory=2048):
         forwards = ''.join(f',hostfwd=tcp:127.0.0.1:{host_port(port)}-{GUEST_ADDRESS}:{port}'
                            for port in GUEST_PORTS)
         if cloud.hosts(self.profile):
@@ -126,7 +126,7 @@ class Emulator:
                 raise SystemExit('The cloud gateway needs a path to this repository without spaces or commas')
             forwards += (f',guestfwd=tcp:{cloud.GATEWAY_ADDRESS}:443'
                          f'-cmd:{sys.executable} {relay} {cloud.GATEWAY_PORT}')
-        append = ('console=ttyAMA0,115200 root=/dev/mmcblk0p1 rw rootwait '
+        append = (f'console=ttyAMA0,115200 root=/dev/mmcblk0p{root} rw rootwait '
                   'vt.global_cursor_default=0 net.ifnames=0 vhw.shell=ttyAMA3 '
                   f'vhw.agent=1 vhw.timescale={self.timescale} ' + SOUND)
 
@@ -141,9 +141,14 @@ class Emulator:
                 f'memory-backend-file,id=ram,size={memory}M,mem-path={self.ram},share=on',
                 '-kernel', str(BOOT / 'zImage'), '-dtb', str(BOOT / 'dts/vexpress-v2p-ca15-tc1.dtb'),
                 '-initrd', 'initramfs.cpio', '-append', append,
-                # The disk is a virtio device, named mmcblk0 by our kernel (kernel/patches).
+                # The disk and the eMMC chip's two boot areas are virtio devices, which our kernel
+                # names by their serial numbers (kernel/patches).
                 '-drive', 'file=../disk.img,format=raw,if=none,id=disk',
-                '-device', 'virtio-blk-device,drive=disk',
+                '-device', 'virtio-blk-device,drive=disk,serial=mmcblk0',
+                '-drive', 'file=../boot0.img,format=raw,if=none,id=boot0',
+                '-device', 'virtio-blk-device,drive=boot0,serial=mmcblk0boot0',
+                '-drive', 'file=../boot1.img,format=raw,if=none,id=boot1',
+                '-device', 'virtio-blk-device,drive=boot1,serial=mmcblk0boot1',
                 '-nic', f'user,model=lan9118,net=172.24.84.0/24,host=172.24.84.1{forwards}',
                 '-display', 'none', '-monitor', 'none',
                 *port('console'),                     # ttyAMA0: kernel and init messages
@@ -154,11 +159,15 @@ class Emulator:
                 '-device', 'virtio-serial-device',
                 '-chardev', 'socket,id=agent,path=agent.sock,server=on,wait=off',
                 '-device', 'virtserialport,chardev=agent,name=vhw.agent',
-                '-qmp', 'unix:qmp.sock,server=on,wait=off', '-rtc', 'base=utc', '-no-reboot']
+                '-qmp', 'unix:qmp.sock,server=on,wait=off',
+                # A robot that restarts itself ends this QEMU; the bridge hears why on a monitor
+                # of its own and has the launcher start the robot again (start: again=True).
+                '-qmp', 'unix:events.sock,server=on,wait=off', '-rtc', 'base=utc', '-no-reboot']
 
-    def start(self, mode=None):
+    def start(self, mode=None, again=False):
         """Boot the robot. `mode` sets the robot's mode for this and later starts (the file
-        /var/jibo/mode.json); without it the robot keeps the mode it has."""
+        /var/jibo/mode.json); without it the robot keeps the mode it has. `again` is for a
+        robot that has restarted itself: the bridge that asks for it stays as it is."""
         if self.status():
             raise SystemExit('Already running')
         for needed in (QEMU, BOOT / 'zImage', self.dir / 'disk.img'):
@@ -166,23 +175,25 @@ class Emulator:
                 raise SystemExit(f'Missing {needed}; see README (setup, kernel/build.sh, build-disk)')
         self.run.mkdir(parents=True, exist_ok=True)
         for name in ('console.sock', 'shell.sock', 'ttyTHS0.sock', 'ttyTHS1.sock', 'agent.sock',
-                     'qmp.sock'):
+                     'qmp.sock', 'events.sock'):
             (self.run / name).unlink(missing_ok=True)
         for name in ('console.log', 'shell.log'):
             if (self.run / name).exists():
                 (self.run / name).replace(self.run / (name + '.previous'))
+        # The bootloader's part: the root partition its settings name, counted as a start.
+        root = boot.choose(self.profile)
         # This emulator's initramfs: our init plus the configuration overrides for its disk.
-        seeds = overrides.seeds(self.profile)
+        seeds = overrides.seeds(self.profile, boot.ROOTS[root])
         if mode:
             seeds['/var/jibo/mode.json'] = (json.dumps({'mode': mode}) + '\n', 0o644)
-        initramfs.build(overrides.build(self.profile, self.timescale),
+        initramfs.build(overrides.build(self.profile, self.timescale, boot.ROOTS[root]),
                         overrides.additions(self.profile), seeds, self.run / 'initramfs.cpio')
         gateway = cloud.gateway(self.profile, self.timescale)
         (self.run / 'cloud.json').unlink(missing_ok=True)
         if gateway:
             (self.run / 'cloud.json').touch(mode=0o600)
             (self.run / 'cloud.json').write_text(json.dumps(gateway) + '\n')
-        argv = self.argv()
+        argv = self.argv(root)
         env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.run), 'LANG': 'C', 'LD_LIBRARY_PATH': str(QEMU_LIBS),
                # RV_* settings of our own QEMU build (qemu/patches), for experiments
                **{k: v for k, v in os.environ.items() if k.startswith('RV_')}}
@@ -195,7 +206,8 @@ class Emulator:
             if process.poll() is not None:
                 raise SystemExit(f'QEMU exited with {process.returncode}; see {self.run}/qemu.log')
             if self.status() == 'running':
-                self.start_bridge()
+                if not again:
+                    self.start_bridge()
                 return process.pid
             time.sleep(0.1)
         raise SystemExit('QEMU did not answer on its control socket')
@@ -224,6 +236,10 @@ class Emulator:
             process = subprocess.Popen([sys.executable, '-m', 'bridge', str(self.run),
                                         '--port', str(BRIDGE_PORT), '--ram', str(self.ram),
                                         '--timescale', str(self.timescale),
+                                        # what starts the robot again when it restarts itself
+                                        *(['--restart', f"{sys.executable} {REPO / 'scripts/emu'} "
+                                           f"{self.profile['file']} start --again"]
+                                          if 'file' in self.profile else []),
                                         *([] if self.profile.get('screen', {}).get('forward_gl', True)
                                           else ['--no-gl-forwarding'])], cwd=REPO,
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log,

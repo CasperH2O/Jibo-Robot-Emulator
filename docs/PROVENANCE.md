@@ -19,6 +19,12 @@ by feeding the robot's unmodified software an input and reading its own output.
 | The robot's console is `ttyS0` | `vhw/init.c` | Image: `/etc/inittab` |
 | `eth0` has the static address 172.24.84.101/24 | `robotemu/emulator.py` | Image: `/etc/network/interfaces` in the var partition image |
 | The watchdog is fed every 50 s | `kernel/config.fragment` (software watchdog) | Image: `/etc/inittab` |
+| The eMMC chip has two boot areas of 4096 KiB, `mmcblk0boot0` and `mmcblk0boot1` | `kernel/patches/virtio-blk-boot-areas.patch`, `robotemu/boot.py` | Robot: `/proc/partitions` |
+| The bootloader's settings are in `/dev/mmcblk0boot1` at 0x3fe000, 0x2000 bytes: a CRC-32 of the rest, then `name=value` strings | `robotemu/boot.py` | Image: `/etc/fw_env.config`. The format: U-Boot's public source and documentation. Experiment: settings written by the robot's `fw_setenv` are read by the launcher, and `smoke/p6-update.py` compares the two |
+| A boot area is write-protected until 0 is written to `/sys/block/<area>/force_ro` | `kernel/patches/virtio-blk-boot-areas.patch` | Image: the updater does so before every `fw_setenv` (`jibo-ota-updater/src/apply_os.js`). The Linux MMC driver's public documentation |
+| An OS update: the updater installs on the root partition not in use, sets `activeroot` (1 or 2), `upgrade_available` 1, `bootcount` 0 and `bootlimit` 1, and restarts; from the new root it expects `bootcount` 1, removes `upgrade_available`, and copies the new root over the old | `robotemu/boot.py`, `smoke/p6-update.py` | Image: `/usr/lib/node_modules/@jibo/jibo-ota-updater/src/apply_os.js` |
+| While `upgrade_available` is 1 the bootloader counts each start in `bootcount`, and past `bootlimit` runs its alternative start instead | `robotemu/boot.py` | U-Boot's public documentation of boot counting. That the alternative on a robot is the other root partition: the updater's own comment there ("recovery-booted back to the original partition"); what else it does: **to confirm on a robot** (`fw_printenv`) |
+| An update package is a tar file with an optional `filesystem.tar.bz2` and optional `preinstall` and `postinstall` programs; it is handed over with `jibo-apply-update --source ... --subsystem os ...`, which records the work in `/var/jibo/ota.json` and restarts, and a start-up script continues it | `smoke/p6-update.py` | Image: `jibo-ota-updater/src/apply-update.js`, `apply_common.js`, `package-update.js`, `/etc/init.d/S72jibo-apply-update` |
 
 ## Main-board devices (`kernel/stubs/vhw-board.c`)
 

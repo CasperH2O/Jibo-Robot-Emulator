@@ -100,6 +100,11 @@ setTimeout(function () { process.exit(0); }, 8000);' 2>&1
 section "disk: partition start sectors"
 for part in /sys/block/mmcblk0/mmcblk0p*; do echo "${part##*/} start=$(cat "$part/start" 2>&1) sectors=$(cat "$part/size" 2>&1)"; done
 
+section "bootloader settings (which root partition is started; serial numbers left out)"
+cat /etc/fw_env.config 2>&1 | grep -v '^#'
+cat /sys/block/mmcblk0boot0/force_ro /sys/block/mmcblk0boot1/force_ro 2>&1
+fw_printenv 2>&1 | grep -v -i -E '^(serial|board|eth[0-9]*addr|.*mac|.*uuid|.*guid)'
+
 section "display"
 grep -E "driver|Driver|Virtual screen|Mode|Rotat|\(EE\)" /var/log/Xorg.0.log 2>&1 | head -40
 DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority xdpyinfo 2>&1 | grep -E "dimensions|resolution|depth of root"
