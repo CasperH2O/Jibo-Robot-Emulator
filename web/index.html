@@ -52,6 +52,12 @@
   .row { display: flex; flex-wrap: wrap; gap: 8px; }
   .stack { display: grid; gap: 16px; align-content: start; }
   .state-good { color: var(--good); } .state-warn { color: var(--warn); }
+  .knobs { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 10px; align-items: center; margin: 10px 0; }
+  .knobs input[type=range] { width: 100%; }
+  .knobs output { font-variant-numeric: tabular-nums; min-width: 3.5em; text-align: right; }
+  .pads button { min-width: 2.6em; }
+  .pads button.down { background: var(--accent); color: var(--panel); }
+  h3 { font-size: 13px; color: var(--quiet); margin: 12px 0 6px; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -93,6 +99,27 @@
       <h2>Controls</h2>
       <div class="row">
         <button id="power">Press power button</button>
+      </div>
+      <h3>Head pads (hold)</h3>
+      <div class="row pads" id="pads"></div>
+      <h3>Handling</h3>
+      <div class="knobs">
+        <label for="roll">Tip sideways</label><input type="range" id="roll" min="-90" max="90" value="0"><output id="roll-value">0°</output>
+        <label for="pitch">Tip forward</label><input type="range" id="pitch" min="-90" max="90" value="0"><output id="pitch-value">0°</output>
+        <label for="yaw">Turn</label><input type="range" id="yaw" min="-180" max="180" value="0"><output id="yaw-value">0°</output>
+      </div>
+      <div class="row">
+        <button id="upright">Stand upright</button>
+        <button id="lift">Lift</button>
+        <button id="drop">Drop</button>
+      </div>
+      <h3>Battery</h3>
+      <div class="knobs">
+        <label for="level">Charge</label><input type="range" id="level" min="0" max="100" value="100"><output id="level-value">–</output>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="docked" checked> On its charger</label>
+        <label><input type="checkbox" id="present" checked> Battery in the robot</label>
       </div>
     </section>
     <section>
@@ -156,6 +183,7 @@ async function refreshState() {
       $('needle-' + key).setAttribute('transform', `rotate(${(-angle * 180 / Math.PI).toFixed(1)})`);
       $('angle-' + key).textContent = (angle * 180 / Math.PI).toFixed(0) + '°';
     }
+    showHandling(state);
     const [red, green, blue] = state.boards.pelvis.led.map(value => Math.round(255 * Math.sqrt(value)));
     $('ring').style.background = `rgb(${red}, ${green}, ${blue})`;
     $('ring').style.boxShadow = red + green + blue > 30 ? `0 0 18px rgb(${red}, ${green}, ${blue})` : 'none';
@@ -164,6 +192,57 @@ async function refreshState() {
     $('s-bridge').textContent = 'not answering';
     $('s-bridge').className = 'state-warn';
   }
+}
+
+// Head pads, tipping and turning the whole robot, and its battery. A control the user is
+// holding is left alone; the others follow the robot's state.
+$('pads').innerHTML = [0, 1, 2, 3, 4, 5].map(pad => `<button data-pad="${pad}">${pad + 1}</button>`).join('');
+for (const button of $('pads').children) {
+  const press = down => () => post(`/pad?index=${button.dataset.pad}&down=${down}`);
+  button.addEventListener('pointerdown', press(1));
+  for (const end of ['pointerup', 'pointerleave', 'pointercancel']) button.addEventListener(end, press(0));
+}
+const TILTS = ['roll', 'pitch', 'yaw'];
+let held = null;
+for (const name of [...TILTS, 'level']) {
+  $(name).addEventListener('pointerdown', () => { held = name; });
+  $(name).addEventListener('change', () => { held = null; });
+}
+for (const name of TILTS) {
+  $(name).addEventListener('input', () => {
+    $(name + '-value').textContent = $(name).value + '°';
+    post(`/tilt?${name}=${$(name).value}&seconds=0.3`);
+  });
+}
+$('upright').addEventListener('click', () => post('/tilt?roll=0&pitch=0&seconds=1'));
+$('lift').addEventListener('click', () => post('/push?z=0.5&seconds=0.4'));
+// A drop: free fall for a third of a second, then the landing.
+$('drop').addEventListener('click', async () => {
+  const state = await getJSON('/state').catch(() => ({timescale: 1}));
+  await post('/push?z=-1&seconds=0.35');
+  setTimeout(() => post('/push?z=3&seconds=0.06'), 350 * state.timescale);
+});
+$('level').addEventListener('input', () => {
+  $('level-value').textContent = $('level').value + '%';
+  post('/battery?level=' + $('level').value / 100);
+});
+$('docked').addEventListener('change', () => post('/battery?docked=' + ($('docked').checked ? 1 : 0)));
+$('present').addEventListener('change', () => post('/battery?present=' + ($('present').checked ? 1 : 0)));
+
+function showHandling(state) {
+  for (const button of $('pads').children) button.classList.toggle('down', !!state.pads[button.dataset.pad]);
+  for (const name of TILTS) {
+    if (held === name) continue;
+    $(name).value = state.base[name];
+    $(name + '-value').textContent = Math.round(state.base[name]) + '°';
+  }
+  const battery = state.boards.pelvis.battery;
+  if (held !== 'level') {
+    $('level').value = Math.round(battery.level * 100);
+    $('level-value').textContent = Math.round(battery.level * 100) + '%';
+  }
+  $('docked').checked = battery.docked;
+  $('present').checked = battery.present;
 }
 
 async function refreshScreen() {

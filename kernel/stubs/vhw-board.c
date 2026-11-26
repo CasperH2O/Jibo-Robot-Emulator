@@ -254,8 +254,8 @@ static u8 vhw_imu_read(unsigned int reg)
 		word = 1634;	/* 30 degrees Celsius: (30 - 25) * 326.8 */
 	else
 		/* full scale is 250, 500, 1000 or 2000 degrees per second */
-		word = vhw_imu_clamp((long)vhw_imu_gyro[(reg - IMU_GYRO_XOUT_H) / 2] * 32768 /
-				     (250000L << gyro_range));
+		word = vhw_imu_clamp((long)div_s64((s64)vhw_imu_gyro[(reg - IMU_GYRO_XOUT_H) / 2] * 32768,
+						   250000L << gyro_range));
 	return (offset & 1) ? word & 0xff : (word >> 8) & 0xff;
 }
 

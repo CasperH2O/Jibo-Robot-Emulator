@@ -37,9 +37,11 @@ scripts/emu phoenix stop
 ```
 
 Then open **http://127.0.0.1:8290/** for the robot's screen, light ring, joint angles, touch
-and sound. `smoke/p0-boot.py`, `p1-services.py`, `p2-screen.py`, `p2-forwarding.py` and
+and sound, and to handle the robot: touch its head, tip, turn, lift or drop it, take it off its
+charger. `smoke/p0-boot.py`, `p1-services.py`, `p2-screen.py`, `p2-forwarding.py` and
 `p3-body.py` (each with the profile name, here `phoenix`) run the gate checks on a robot,
-`smoke/realtime.py` checks that it speaks, moves and listens at once without falling behind, and
+`smoke/realtime.py` checks that it speaks, moves and listens at once without falling behind,
+`smoke/handling.py` that it notices being turned, tipped, dropped, touched and unplugged, and
 `smoke/fp-equal.py` that our QEMU's shorter floating-point arithmetic changes no result;
 `smoke/cloud-gateway.py` and `smoke/gl-state.py` need no robot.
 

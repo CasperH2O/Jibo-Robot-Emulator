@@ -13,6 +13,10 @@ orientation of the sensor frame in the base frame is
 
 where S swaps the x and z axes. This was fitted to the body service's own output at eight
 poses, to within 0.0002.
+
+The base itself can be moved too (Base): tilted, turned, lifted, dropped. The sensor then
+measures what a sensor in that head would: gravity and the base's acceleration along its own
+axes, and how fast it is turning, whether the body turns it or the hand that carries the robot.
 """
 import math
 
@@ -29,6 +33,11 @@ def _rz(angle):
 def _ry(angle):
     c, s = math.cos(angle), math.sin(angle)
     return [[c, 0, s], [0, 1, 0], [-s, 0, c]]
+
+
+def _rx(angle):
+    c, s = math.cos(angle), math.sin(angle)
+    return [[1, 0, 0], [0, c, -s], [0, s, c]]
 
 
 _SWAP_XZ = [[0, 0, 1], [0, 1, 0], [1, 0, 0]]
@@ -55,11 +64,82 @@ def orientation(model, turns):
     return _multiply(_multiply(rotation, _ry(tilts['center_face'])), _SWAP_XZ)
 
 
-def resting_accel(model, turns):
-    """Sensor reading in milli-g for a robot standing upright and still."""
-    down_row = orientation(model, turns)[2]
-    return [round(-1000 * value) for value in down_row]
-
-
 def board_turns(boards):
     return {board.name: board.motor.turns for board in boards}
+
+
+class Base:
+    """Where the robot's base is in the world, and how it is being moved.
+
+    Angles are in radians: roll about the axis pointing forward, pitch about the one pointing
+    left, yaw about the one pointing up. A new pose is reached at a steady pace over a time, as
+    a hand would tip or turn the robot; a push is an acceleration of the whole robot, in g
+    along the world's axes (up is +z), for a time. Times are on the robot's clock.
+    """
+
+    def __init__(self):
+        self.pose = [0.0, 0.0, 0.0]  # roll, pitch, yaw now
+        self.target, self.arrival, self.moved = list(self.pose), 0.0, 0.0
+        self.push, self.push_end = [0.0, 0.0, 0.0], 0.0
+
+    def move(self, now, roll, pitch, yaw, seconds=0.0):
+        self.advance(now)
+        self.target, self.arrival = [roll, pitch, yaw], now + max(0.0, seconds)
+
+    def accelerate(self, now, x, y, z, seconds):
+        self.push, self.push_end = [x, y, z], now + max(0.0, seconds)
+
+    def advance(self, now):
+        """Bring the pose up to `now`."""
+        left = self.arrival - self.moved
+        share = 1.0 if left <= 0 or now >= self.arrival else (now - self.moved) / left
+        self.pose = [value + (goal - value) * share for value, goal in zip(self.pose, self.target)]
+        self.moved = now
+
+    def rotation(self):
+        """The base's axes in the world's."""
+        roll, pitch, yaw = self.pose
+        return _multiply(_multiply(_rz(yaw), _ry(pitch)), _rx(roll))
+
+    def force(self, now):
+        """What an accelerometer at rest in the world's axes would read, in g: one g upward,
+        plus the push while it lasts."""
+        x, y, z = self.push if now < self.push_end else (0.0, 0.0, 0.0)
+        return [x, y, 1.0 + z]
+
+    def state(self, now):
+        self.advance(now)
+        degrees = [round(math.degrees(value), 2) for value in self.pose]
+        return {'roll': degrees[0], 'pitch': degrees[1], 'yaw': degrees[2],
+                'push': self.push if now < self.push_end else [0.0, 0.0, 0.0]}
+
+
+class Sensor:
+    """The inertial sensor's readings for a body pose and a base."""
+
+    def __init__(self, model, base):
+        self.model, self.base = model, base
+        self.before = None  # (time, the sensor frame in the world) at the last reading
+
+    def read(self, turns, now):
+        """(acceleration in milli-g, turning rate in milli-degrees per second), each along the
+        sensor's three axes. The frame fitted above is the chip's with every axis reversed, so
+        a chip that reads +1 g along "up" reads minus the fitted frame's."""
+        self.base.advance(now)
+        frame = _multiply(self.base.rotation(), orientation(self.model, turns))
+        force = self.base.force(now)
+        accel = [round(-1000 * sum(frame[row][axis] * force[row] for row in range(3)))
+                 for axis in range(3)]
+        gyro = [0, 0, 0]
+        if self.before and now > self.before[0]:
+            then, old = self.before
+            # The rotation since the last reading, seen from the sensor: old^T * frame.
+            turn = [[sum(old[k][i] * frame[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+            half = [(turn[2][1] - turn[1][2]) / 2, (turn[0][2] - turn[2][0]) / 2,
+                    (turn[1][0] - turn[0][1]) / 2]
+            sine = math.sqrt(sum(value * value for value in half))
+            angle = math.atan2(sine, (turn[0][0] + turn[1][1] + turn[2][2] - 1) / 2)
+            scale = angle / sine if sine > 1e-9 else 1.0
+            gyro = [round(1000 * math.degrees(value * scale) / (now - then)) for value in half]
+        self.before = (now, frame)
+        return accel, gyro

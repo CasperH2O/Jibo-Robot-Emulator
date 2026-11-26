@@ -69,8 +69,8 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 
 | Hardware | Guest sees | Stand-in | Browser side | Status |
 |---|---|---|---|---|
-| 3 motor boards on 2 serial ports | `/dev/ttyTHS0`, `/dev/ttyTHS1` (links to the machine's serial ports) | `bridge/boards.py` on the host: motor model with indexing, light ring, battery and charger, touch pads | Body and LED; head-pad clicks | Works (P1); browser side P3 |
-| Inertial sensor (SPI) | `/dev/spidev1.0` | `kernel/stubs/vhw-board.c` models the chip's registers; the bridge sets its reading from the body's pose (`bridge/imu.py`) through the guest agent | Later: tilt, pick-up | Works (P1): upright and still |
+| 3 motor boards on 2 serial ports | `/dev/ttyTHS0`, `/dev/ttyTHS1` (links to the machine's serial ports) | `bridge/boards.py` on the host: motor model with indexing, light ring, a battery that runs down and charges, its charger, the head's touch pads | Joint angles and light ring; buttons for the head pads; a charge slider, "on its charger" and "battery in the robot" | Works: `smoke/p1-services.py`, `smoke/handling.py` |
+| Inertial sensor (SPI) | `/dev/spidev1.0` | `kernel/stubs/vhw-board.c` models the chip's registers; the bridge sets what it measures and how fast it turns from the body's pose and from where the whole robot is (`bridge/imu.py`), through the guest agent | Sliders to tip and turn the whole robot; buttons to lift and drop it | Works: the body service reports the turning, the tipping (with its lockout) and the fall (`smoke/handling.py`) |
 | Temperatures, fan, backlight, GPIO | The robot's own sysfs paths | `kernel/stubs/vhw-board.c`: fixed values, remembered settings | Backlight sets screen brightness | Works (P1) |
 | Watchdog | `/dev/watchdog` | The kernel's software watchdog | none | Works (P1) |
 | Microphone array | Sound card `ADC` | Loopback card with the real card's name; the bridge plays sound into its other end with the robot's `aplay` (`bridge/audio.py`) | Hold-to-talk | Works (P3): the robot recognises its wake word in sound sent this way |
@@ -147,7 +147,7 @@ that merely resolves to this machine, gets 403.
 | Request | Answer |
 |---|---|
 | `GET /` | The built-in page (`web/index.html`): screen, light ring, joint angles, touch, power button, sound |
-| `GET /state` | JSON: `cloud` (the gateway's routes and counters, `streams` being the robot's speech-hub and notification connections; or null), `gl` (where the skill's WebGL is drawn: browsers connected, pages with the script, batches passed), `joints` (neck, torso, pelvis angles in radians, as the robot's body service reports them), `boards` (per board: position in turns, velocity, mode, flags, `led` as red, green, blue from 0 to 1, packet counts), `screen` size, `agent`, `timescale` |
+| `GET /state` | JSON: `cloud` (the gateway's routes and counters, `streams` being the robot's speech-hub and notification connections; or null), `gl` (where the skill's WebGL is drawn: browsers connected, pages with the script, batches passed), `joints` (neck, torso, pelvis angles in radians, as the robot's body service reports them), `boards` (per board: position in turns, velocity, mode, flags, `led` as red, green, blue from 0 to 1, packet counts; the pelvis board also `battery`: `docked`, `level` from 0 to 1, `present`, `volts`), `pads` (the six head pads, touched or not), `base` (where the whole robot is: `roll`, `pitch`, `yaw` in degrees, and the `push` on it in g), `screen` size, `agent`, `timescale` |
 | `GET /screen.png` | The robot's screen now, 1280 × 720 |
 | `GET /screen` | JSON: its size, the share of it that is lit, a checksum that changes when the picture does |
 | `GET /screen/pixel?x=&y=` | JSON: the colour of one point |
@@ -155,6 +155,10 @@ that merely resolves to this machine, gets 403.
 | `POST /touch?x=&y=` | A finger touches the screen at that pixel, or moves there |
 | `POST /release` | The finger lifts |
 | `POST /power?down=1` | The power key goes down (1) or up (0) |
+| `POST /pad?index=N&down=1` | One of the six touch pads on the head (0 to 5, the body service's numbering) is touched (1) or let go (0) |
+| `POST /tilt?roll=&pitch=&yaw=&seconds=` | The whole robot is tipped or turned: the angles of its base in degrees (roll about the axis pointing forward, pitch about the one pointing left, yaw about the one pointing up; those left out stay as they are), reached at a steady pace over `seconds` of the robot's time (0.5 when left out) |
+| `POST /push?x=&y=&z=&seconds=` | The whole robot is accelerated, in g along the world's axes (z is up; -1 is free fall), for `seconds` of the robot's time (0.2 when left out) |
+| `POST /battery?docked=&level=&present=` | The robot is put on its charger (1) or taken off (0); the battery is `level` full (0 to 1); the battery is in the robot (1) or taken out (0). Off the charger the level runs down, and at an empty battery the robot switches itself off |
 | `GET /speaker?from=N` | What the robot's speaker played from byte position N on: 48 kHz, 2 channels, 16-bit little-endian. The header `X-Position` gives the position of the first byte returned; ask next for that plus the length. `from=-1` starts at "now" |
 | `POST /mic` | The body is sound for the robot's microphones: 16 kHz, 1 channel, 16-bit little-endian. It is played to all six microphones |
 | `GET /gl` (WebSocket) | For a page showing the robot: first a batch that rebuilds what the skill's WebGL contexts hold, then every batch of calls as the skill makes them. The format is described in `bridge/gl_state.py` |

@@ -82,10 +82,11 @@ def vm_dir(profile):
 def body_model(profile):
     """Geometry of the robot's body, read from the configuration in its own image.
 
-    The host bridge needs it to say what the inertial sensor measures as the body moves.
+    The host bridge needs it to say what the inertial sensor measures as the body moves, and
+    which of the neck board's touch keys is which pad on the head.
     Written to the emulator's directory as body.json; the values stay out of this repository."""
     path = vm_dir(profile) / 'body.json'
-    if path.exists():
+    if path.exists() and 'pads' in json.loads(path.read_text()):
         return path
     services = image.image_dir(profile) / 'services.ext4'
 
@@ -97,7 +98,8 @@ def body_model(profile):
     board = read('jibo-body-service.json')['bodyBoard']
     model = {'tilts': {name: links[name]['a'] for name in ('pelvis', 'torso', 'head', 'center_face')},
              'axes': {axis: {'offset': board[f'{axis}Offset'], 'flipped': board[f'{axis}Flipped']}
-                      for axis in ('pelvis', 'torso', 'neck')}}
+                      for axis in ('pelvis', 'torso', 'neck')},
+             'pads': board['headTouchMapping']}  # per touch key of the board: its pad
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(model, indent=2) + '\n')
     return path

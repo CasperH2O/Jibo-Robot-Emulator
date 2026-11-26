@@ -15,6 +15,11 @@ sensor's reading in step with the body's pose, and serves on http://127.0.0.1:<p
     POST /touch?x=&y=   a finger touches the screen there, or moves there
     POST /release       the finger lifts
     POST /power?down=1  the power key goes down (1) or up (0)
+    POST /battery?docked=&level=&present=   on (1) or off (0) the charger; how full the
+                                   battery is, 0 to 1; whether there is a battery at all
+    POST /pad?index=&down=1        a touch pad on the head (0 to 5) is touched or let go
+    POST /tilt?roll=&pitch=&yaw=&seconds=   the whole robot is tipped or turned (degrees)
+    POST /push?x=&y=&z=&seconds=            the whole robot is accelerated (g; z is up)
     GET  /speaker?from=N   what the robot's speaker played, from byte position N on
     POST /mic           sound for the robot's microphones (16 kHz, 1 channel, 16-bit)
     GET  /override   diagnostic: force a field in a board's reports (see below)
@@ -22,6 +27,7 @@ sensor's reading in step with the body's pose, and serves on http://127.0.0.1:<p
 import argparse
 import asyncio
 import json
+import math
 import os
 import time as wall
 import urllib.parse
@@ -105,7 +111,8 @@ class Agent:
         self.jobs = {}
 
     async def serve(self, sensor):
-        """Stay connected; `sensor` returns the accelerometer reading to pass on, or None."""
+        """Stay connected; `sensor` returns the inertial sensor's readings to pass on (what
+        it measures and how fast it turns), or None."""
         while True:
             try:
                 reader, self.writer = await asyncio.open_unix_connection('agent.sock', limit=1 << 20)
@@ -114,14 +121,18 @@ class Agent:
                 continue
             log('agent: connected')
             task = asyncio.ensure_future(self._receive(reader))
-            sent, sent_at = None, 0.0
+            sent, sent_at = {}, 0.0
             try:
                 while not task.done():
-                    accel, now = sensor(), wall.monotonic()
+                    readings, now = sensor(), wall.monotonic()
                     # Repeat now and then: the guest may have restarted.
-                    if accel and (accel != sent or now - sent_at > 2):
-                        self.writer.write('accel {} {} {}\n'.format(*accel).encode())
-                        sent, sent_at = accel, now
+                    again = now - sent_at > 2
+                    for name, reading in zip(('accel', 'gyro'), readings or ()):
+                        if again or reading != sent.get(name):
+                            self.writer.write('{} {} {} {}\n'.format(name, *reading).encode())
+                            sent[name] = reading
+                    if again:
+                        sent_at = now
                     await asyncio.wait_for(self.writer.drain(), 10)
                     await asyncio.sleep(0.02)
             except (OSError, asyncio.TimeoutError) as error:
@@ -248,6 +259,18 @@ def web_file(path):
         return None
 
 
+def pad_order(model):
+    """For each touch key of the neck board, the head pad it is to the body service."""
+    return (model or {}).get('pads') or list(range(6))
+
+
+def head_pads(ports, model):
+    """(the neck board's touch keys, the same as the six head pads): touched or not."""
+    keys = next(board.touch for port in ports for board in port.boards.values() if 'touch' in board.extras)
+    order = pad_order(model)
+    return keys, [keys[order.index(pad)] for pad in range(6)]
+
+
 LOCAL_NAMES = ('127.0.0.1', 'localhost', '[::1]')
 TOOLING = ('/exec', '/gl/eval', '/override')  # these act inside the robot; see who_asks()
 
@@ -275,7 +298,7 @@ def who_asks(path, headers):
     return 'local' if scheme in ('http', 'https') and origin_name in LOCAL_NAMES else None
 
 
-async def serve_http(ports, agent, screen, audio, model, gateway, forwarder, reader, writer):
+async def serve_http(ports, agent, screen, audio, model, base, gateway, forwarder, reader, writer):
     status, body, shared = '200 OK', {}, ''
     try:
         request = (await asyncio.wait_for(reader.readline(), 5)).split()
@@ -354,6 +377,10 @@ async def serve_http(ports, agent, screen, audio, model, gateway, forwarder, rea
                                for port in ports for board in port.boards.values()} if model else None,
                     'ports': {port.name: {'dropped': port.decoder.dropped, 'unknown': port.unknown}
                               for port in ports},
+                    # The six touch pads on the head: touched or not.
+                    'pads': head_pads(ports, model)[1],
+                    # Where the robot's base is in the world (degrees), and a push on it (g).
+                    'base': base.state(clock()),
                     'agent': bool(agent.writer), 'timescale': TIMESCALE,
                     'screen': {'width': screen.width, 'height': screen.height},
                     # The gateway to the profile's cloud (bridge/cloud.py), or null without one.
@@ -379,6 +406,36 @@ async def serve_http(ports, agent, screen, audio, model, gateway, forwarder, rea
                 agent.send('release' if path == '/release' else f"power {int(query.get('down', 1))}")
             except ConnectionError as error:
                 status, body = '503 Service Unavailable', {'error': str(error)}
+        elif path == '/battery' and method == b'POST':
+            # The robot is put on its charger (docked=1) or taken off it (0); `level` sets how
+            # full the battery is, from 0 to 1; present=0 takes the battery out.
+            battery = next(board.battery for port in ports for board in port.boards.values() if board.battery)
+            if 'docked' in query:
+                battery.docked = bool(int(query['docked']))
+            if 'level' in query:
+                battery.level = max(0.0, min(1.0, float(query['level'])))
+            if 'present' in query:
+                battery.present = bool(int(query['present']))
+            body = {'battery': battery.state()}
+        elif path == '/pad' and method == b'POST':
+            # One of the six touch pads on the head (index 0 to 5) is touched (down=1) or let go.
+            keys, _ = head_pads(ports, model)
+            keys[pad_order(model).index(int(query['index']))] = bool(int(query.get('down', 1)))
+            body = {'pads': head_pads(ports, model)[1]}
+        elif path == '/tilt' and method == b'POST':
+            # The whole robot is tipped or turned: roll, pitch and yaw of its base in degrees
+            # (those not given stay), reached at a steady pace over `seconds` of the robot's time.
+            now = clock()
+            base.move(now, *(math.radians(float(query[name])) if name in query else heading
+                             for name, heading in zip(('roll', 'pitch', 'yaw'), base.target)),
+                      float(query.get('seconds', 0.5)))
+            body = {'base': base.state(now)}
+        elif path == '/push' and method == b'POST':
+            # The whole robot is accelerated: x, y, z in g along the world's axes (z is up; -1
+            # is free fall), for `seconds` of the robot's time.
+            base.accelerate(clock(), *(float(query.get(name, 0)) for name in 'xyz'),
+                            float(query.get('seconds', 0.2)))
+            body = {'base': base.state(clock())}
         elif path == '/gl/eval' and method == b'POST' and forwarder:
             # For tooling: the body is JavaScript to evaluate in the skill's page in the robot.
             try:
@@ -434,6 +491,8 @@ async def main():
         model = None
         log('no ../body.json: the inertial sensor will not follow the body')
     agent = Agent()
+    base = imu.Base()
+    sensor = imu.Sensor(model, base) if model else None
     screen = Screen(args.ram)
     audio = Audio(agent, TIMESCALE)
     # The profile's cloud, if it names one: cloud.json is written by the launcher.
@@ -446,7 +505,7 @@ async def main():
     # Drawing the skill's WebGL in the browser (gl.py), unless switched off.
     forwarder = None if args.no_gl_forwarding else Forwarder(agent, f'{HOST_ADDRESS}:{args.port}', log)
     server = await asyncio.start_server(
-        lambda r, w: serve_http(ports, agent, screen, audio, model, gateway, forwarder, r, w),
+        lambda r, w: serve_http(ports, agent, screen, audio, model, base, gateway, forwarder, r, w),
         '127.0.0.1', args.port)
     log(f'serving http://127.0.0.1:{args.port}/state, time scale {TIMESCALE:g}')
     async with server:
@@ -454,7 +513,7 @@ async def main():
                              keep_host_reachable(agent), *([gateway.serve()] if gateway else []),
                              *([forwarder.serve()] if forwarder else []),
                              audio.serve_speaker(), audio.serve_microphones(), agent.serve(
-            lambda: imu.resting_accel(model, imu.board_turns(body)) if model else None))
+            lambda: sensor.read(imu.board_turns(body), clock()) if sensor else None))
 
 
 if __name__ == '__main__':

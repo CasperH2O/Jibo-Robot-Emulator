@@ -106,6 +106,47 @@ class Motor:
         return flags
 
 
+class Battery:
+    """The battery and its charger: a charge level that runs down off the charger and fills
+    on it. A model with values of its own, not a cell's chemistry.
+
+    The voltage for a level is the one at which the robot's body service reports that share
+    of its capacity (measured: its estimate for each voltage from 13.0 to 16.4 V), so the
+    robot's own estimate follows the level, down to the empty battery at which it switches
+    itself off. A full battery lasts as long as the robot says its own does: about half an hour.
+    """
+    CURVE = ((0.0, 13000), (0.008, 13200), (0.028, 13400), (0.077, 13600), (0.154, 13800),
+             (0.231, 14000), (0.423, 14400), (0.808, 15600), (1.0, 16400))  # level, millivolts
+    FULL_ON_CHARGER = 16800  # millivolts
+    CHARGE_CURRENT = 2000  # milliamperes, while filling
+    RUN_DOWN = 30 * 60.0  # seconds from full to empty
+    FILL = 90 * 60.0  # seconds from empty to full
+
+    def __init__(self):
+        self.docked, self.level, self.present = True, 1.0, True
+
+    def step(self, dt):
+        change = dt / self.FILL if self.docked else -dt / self.RUN_DOWN
+        self.level = max(0.0, min(1.0, self.level + change))
+
+    @property
+    def charging(self):
+        return self.docked and self.level < 1.0
+
+    @property
+    def millivolts(self):
+        if self.docked and not self.charging:
+            return self.FULL_ON_CHARGER
+        for (low, low_mv), (high, high_mv) in zip(self.CURVE, self.CURVE[1:]):
+            if self.level <= high:
+                return round(low_mv + (high_mv - low_mv) * (self.level - low) / (high - low))
+        return self.CURVE[-1][1]
+
+    def state(self):
+        return {'docked': self.docked, 'level': round(self.level, 4), 'present': self.present,
+                'volts': self.millivolts / 1000}
+
+
 class Board:
     """One motor board. `extras` names what else the board carries: 'led', 'battery', 'touch'."""
 
@@ -115,7 +156,7 @@ class Board:
         self.motor = Motor(ticks_per_rev)
         self.led = [0, 0, 0]
         self.touch = [False] * 6
-        self.docked = True  # on its charger, with a full battery
+        self.battery = Battery() if 'battery' in extras else None
         # Control settings a client may read back and change; this model does not use them.
         # The two motor constants are the ones in the boards' firmware files.
         self.config = dict(kp=0.0, ki=0.0, kd=0.0, kfv=0.0, kfa=0.0, iLimit=0.0, outLimit=0.0,
@@ -164,7 +205,7 @@ class Board:
             # The charger chip's registers (BQ24725A data sheet): option word with bit 4 set
             # while an adapter is present, charge current and voltage, input current, and ids.
             return [self.reply(P.BATTERY_STATE, now, isValid=1,
-                               chargeOption=0xF912 if self.docked else 0xF902,
+                               chargeOption=0xF912 if self.battery.docked else 0xF902,
                                chargeCurrent=0, chargeVoltage=16800, inputCurrent=4096,
                                mfrId=0x0040, devId=0x000B)]
         if packet_id == P.STREAM_CMD:
@@ -185,6 +226,8 @@ class Board:
     def tick(self, now):
         """Advance the motor and return the state reports that are due."""
         self.motor.step(now - self.last_step, now)
+        if self.battery:
+            self.battery.step(now - self.last_step)
         self.last_step = now
         frames = []
         for kind, period in self.periods.items():
@@ -210,9 +253,10 @@ class Board:
             fields.update({f'count{i}': 150 if touched else 350 for i, touched in enumerate(self.touch)})
             return self.reply(kind, now, **fields)
         # Voltages in millivolts, temperatures in degrees Celsius; 999 is a sensor a board lacks.
-        battery = 'battery' in self.extras
-        return self.reply(P.MISC_STATE, now, vSys=16800 if battery else 0, vReg=3, tMotor=30,
-                          tBoard=30, tBattery=25 if battery else 999)
+        battery = self.battery
+        return self.reply(P.MISC_STATE, now, vSys=battery.millivolts if battery else 0, vReg=3,
+                          tMotor=30, tBoard=30, tBattery=25 if battery and battery.present else 999,
+                          iOut=battery.CHARGE_CURRENT if battery and battery.charging else 0)
 
     def state(self):
         motor = self.motor
@@ -220,6 +264,8 @@ class Board:
                 'velocity': motor.velocity / motor.ticks_per_rev, 'mode': motor.mode,
                 'flags': motor.flags, 'indexed': bool(motor.index_count), 'command': motor.command,
                 'led': [value / MAX_LED for value in self.led], 'streaming': bool(self.periods),
+                **({'battery': self.battery.state()} if self.battery else {}),
+                **({'keys': list(self.touch)} if 'touch' in self.extras else {}),
                 'received': {P.NAMES.get(k, str(k)): v for k, v in sorted(self.received.items())}}
 
 

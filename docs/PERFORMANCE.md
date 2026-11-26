@@ -63,6 +63,13 @@ time scale 2). After the second round:
 | Robot's other busy services frozen, afternoon | 2.0 s | 1 |
 | ... and two busy loops on the host, afternoon | 2.5 s | not noted |
 
+Speech also gets slower while a boot lasts. On the evening of 2026-11-26 the first run of
+`smoke/realtime.py` after a boot gave a median of 1.84 s (1.98 s on another boot), and runs
+ten to twenty-five minutes later 2.04 to 2.24 s, whichever of two versions of the bridge was
+running (they were alternated: 1.98, 2.14, 2.24 s against 2.10, 2.20, 2.20 s). Whether that is
+the laptop warming up or something in the robot was not looked into; a check that must pass
+is best run first.
+
 What the speech thread does with its time, on the second round's QEMU: its code is built without
 optimisation, every accessor a call and a return, so it has QEMU look up 18 to 20 million blocks
 a second; and about 28% of the thread is the C library's mathematics (exp, log, pow, sin, cos).

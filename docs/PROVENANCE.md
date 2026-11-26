@@ -47,15 +47,23 @@ by feeding the robot's unmodified software an input and reading its own output.
 | Current is reported in sense counts of 1/1320 A; the limit of 3102 counts shows as 2.35 A | Experiment. The limit's value: **to confirm on a robot** (`cur_limit` in `/axis_state`) |
 | Control flag 0x01 drives the motor and 0x80 asks for indexing; position commands are ignored before indexing; a command expires after its time-out, setting the time-out flag until the next command | Experiment for what the body service sends. How a board reacts: **to confirm on a robot** by the robot's own indexing behaviour |
 | Motor constants in the configuration packet (back-EMF constant, winding resistance) | Image: constants in the board firmware files. The other configuration values a real board reports: **to confirm on a robot** (`/axis_tuning`); the emulator reports zeros |
-| Battery: remaining capacity is estimated from the system voltage, 13.0 V empty to 16.4 V full | Image: table in `libJiboBodyService.so` (`SOCEstimate`). Experiment: the robot powers itself off at 12 V |
+| Battery: remaining capacity is estimated from the system voltage, 13.0 V empty to 16.4 V full of 2.6 Ah; it only falls on battery power and only rises on external power | Image: table in `libJiboBodyService.so` (`SOCEstimate`). Experiment: the body service's `/power` capacity for each voltage from 16.4 down to 12.8 V in steps of 0.2 (`bridge/boards.py` uses those points) |
+| At an estimated capacity of zero the body service announces a shutdown and the robot powers itself off | Experiment: "Scheduled shutdown in 10 seconds!" in the robot's log at 13.0 V, then its own power-down |
+| `/power` reports `source` from the charger's adapter-present bit, `vsys` from the pelvis board's system voltage, `charge_rate` from its output current in amperes | Experiment |
+| A full battery lasts about 30 minutes off the charger | Image: the robot's own answer to the question, in the main skill's scripted responses (`SUP_GEN_BatteryLife`) |
+| A battery temperature the pelvis board cannot measure (999) is taken as no battery, and locks motion out (lockout bit 1) | Experiment (`smoke/handling.py`) |
 | Charger registers as a BQ24725A reports them: option word (bit 4: adapter present), charge current and voltage, input current, manufacturer id 0x0040, device id 0x000B | The charger's public data sheet. Experiment: the body service reports `EXTERNAL` and battery id 16395. Which chip a robot has: **to confirm on a robot** (`/power`) |
 | Temperatures in degrees Celsius; voltages in millivolts; which board's values feed which body-service output | Experiment |
 | Touch pads: a pad's count drops when touched | **To confirm on a robot** (`/touch`) |
+| Which of the neck board's six touch keys is which pad of the body service | Image: `headTouchMapping` in `jibo-body-service.json`, read at run time. Experiment: each key pressed in turn (`smoke/handling.py`) |
 
 ## Body geometry (`bridge/imu.py`)
 
 | Fact | Source |
 |---|---|
+| The chip reports +1 g along an axis that points up, and turning by the right-hand rule about the same three axes | The sensor's public data sheet (orientation of axes and polarity of rotation). Experiment: turned about "up" at a known rate, the body service reports that rate about its own up axis with the right sign (`smoke/handling.py`) |
+| The body service takes the turning that its own joints cause out of the gyroscope's reading before it reports it, so the sensor has to turn with the head | Experiment: with the head turning at 0.66 rad/s the body service reports 0.03 rad/s (`smoke/handling.py`) |
+| Motion lockout bits in `/axis_state`: 2 when "up" leans too far (set below 0.7 of upright, cleared above 0.9), 4 while the sensor measures almost nothing (free fall) | Experiment (`smoke/handling.py`). Image: the thresholds are `imu.tip_start_thresh`, `tip_end_thresh` and `imu.fallDetector` in `jibo-body-service.json` |
 | The sensor's orientation as a function of the three joint angles: a chain of rotations about tilted axes | Experiment: fitted to the body service's own `/imu` output at eight poses, to within 0.0002. The tilt angles and axis offsets themselves are read at run time from the image's `jibo-kinematic-model.json` and `jibo-body-service.json`; they are not in this repository |
 
 ## Screen and skill runtime
