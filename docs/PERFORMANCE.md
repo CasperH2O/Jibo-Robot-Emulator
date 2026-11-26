@@ -41,7 +41,7 @@ are given.
 | A third idle at rest | met: 66 to 75% | 73% |
 | Speaking, moving and listening at once (`smoke/realtime.py`, developer mode) | **met on a quiet host, with little to spare**: four of five runs in the evening passed every check: 64 to 67% idle, the sentence's median 1.88 to 1.96 s (2.0 s is allowed) with one pause, no xrun inside speech, no motor time-out, wake word heard 5 times in 5, every axis swings as animated. In the fifth run one round of ten went wrong (sentence 4.78 s with 12 pauses, xruns, motor time-outs in 3 of 10 samples). In the afternoon, the host slower, only the sentence's length failed: median 2.54 s. After the first round: not met, 20 to 32% idle, speech 2.1 to 2.4 times its length with 3 to 8 pauses, motor time-outs, audio overruns | met after the first round: 71 to 72% idle, speech 1.7 s with no pause, no xrun, no motor time-out, wake word heard 5 times in 5, every axis swings as animated |
 | The same in mode `normal` with a browser | **not run**: the Phoenix server was not running, and the first-contact sequence writes the robot's progress into it | not run |
-| Speech enhancement back on (bonus) | not tried. An estimate from the earlier measurement (64% of a processor at time scale 4): 2.6 processors of the old speed, about 1.6 now, and one thread cannot use more than one | not tried |
+| Speech enhancement back on (bonus) | **not met; measured 2026-11-26** on one boot with it on and one with it off, the same evening. On: its thread takes 85% of one processor at rest (64% at time scale 4 before the speed work, which would be 2.6 processors at real time), idle at rest 51% instead of 74%, and the audio service logs an overrun or underrun about 29 times a second (11,741 lines in the first seven minutes, against 13). `smoke/realtime.py`: 44% idle, the sentence's median 2.14 s with two pauses, wake word heard 0 times in 5, 3,464 xrun lines; motors and axes as they should be. Off, 14 minutes later: every check passed (66% idle, 1.84 s, one pause, 5 in 5, 1 xrun line) | not tried |
 
 So at time scale 1 the robot is usable for everything, speaking included, **as long as the
 host has nothing else to do**: speech has about a tenth to spare, and the host's own speed
@@ -272,8 +272,12 @@ from most to least promising.
    speech its room on any day, at the price of not being real time.
 7. **Hardware that runs the robot's code directly.** On an ARM host whose processor can run
    32-bit guests under KVM the robot needs no emulation at all.
-8. **Speech enhancement.** Not tried again. After the first round the estimate was 1.6
-   processors for a thread that cannot use more than one.
+8. **Speech enhancement.** Measured after the second round (see the criteria table): its one
+   thread now fits in a processor on average (85%), three times better than before, and the
+   audio service still overruns all the time, so the wake word is lost. Not looked into: why
+   it overruns with 15% to spare (the microphone card's buffer holds 40 ms; a stage that works
+   in longer bursts than that would do it), and whether the thread, like speech, is mostly
+   block lookups and C mathematics.
 
 ## What real time has to mean
 

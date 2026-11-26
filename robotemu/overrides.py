@@ -60,8 +60,9 @@ def _perception(config, _profile, _timescale):
 @_json
 def _audio(config, profile, _timescale):
     # The speech-enhancement stage (microphone array processing) is floating-point signal
-    # processing, the slowest kind of code to emulate: one thread of it needs more than two
-    # host cores at real time. A profile can switch it off with the robot's own setting.
+    # processing, the slowest kind of code to emulate: at real time its one thread takes most of
+    # a processor and the audio service overruns. A profile can switch it off with the robot's
+    # own setting.
     if profile.get('audio', {}).get('speech_enhancement', True):
         return None
     config['AudioService']['useMMFx'] = False
