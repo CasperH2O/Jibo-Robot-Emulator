@@ -1,0 +1,31 @@
+A robot's device tree names its three motor boards, each with a part number and a revision, and
+the robot's board-firmware updater picks each board's firmware file by them
+(/proc/device-tree/jibo-bodyboards/<board>/part and revision, both text). The values are those
+of the boards the emulator on the host stands in for (bridge/boards.py; docs/PROVENANCE.md).
+
+--- a/arch/arm/boot/dts/vexpress-v2p-ca15-tc1.dts
++++ b/arch/arm/boot/dts/vexpress-v2p-ca15-tc1.dts
+@@ -20,6 +20,23 @@
+ 
+ 	chosen { };
+ 
++	jibo-bodyboards {
++		head {
++			part = "JB1003";
++			revision = "7";
++		};
++
++		torso {
++			part = "JB1004";
++			revision = "5";
++		};
++
++		pelvis {
++			part = "JB1017";
++			revision = "1";
++		};
++	};
++
+ 	aliases {
+ 		serial0 = &v2m_serial0;
+ 		serial1 = &v2m_serial1;

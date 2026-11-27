@@ -107,9 +107,10 @@ class Job:
 class Agent:
     """The line protocol with the guest agent (vhw/init.c) on the emulator's agent port."""
 
-    def __init__(self):
+    def __init__(self, on_lines=None):
         self.writer = None
         self.jobs = {}
+        self.on_lines = on_lines  # called with the main board's GPIO lines when the guest reports them
 
     async def serve(self, sensor):
         """Stay connected; `sensor` returns the inertial sensor's readings to pass on (what
@@ -150,6 +151,10 @@ class Agent:
     async def _receive(self, reader):
         while line := await reader.readline():
             word, _, rest = line.decode(errors='replace').strip().partition(' ')
+            if word == 'gpio':
+                if self.on_lines:
+                    self.on_lines(rest)
+                continue
             job_id, _, value = rest.partition(' ')
             job = self.jobs.get(job_id)
             if job and word == 'out':
@@ -544,7 +549,15 @@ async def main():
         log('no ../body.json: the inertial sensor will not follow the body')
     for board in body:
         board.pads = pad_order(model)
-    agent = Agent()
+    lines = boards.Lines(ports)
+
+    def on_lines(report):
+        before = [(board.powered, board.loader is not None) for board in body]
+        lines.update(report, clock())
+        for board, was in zip(body, before):
+            if (board.powered, board.loader is not None) != was:
+                log(f"{board.name} board: {'off' if not board.powered else 'in its bootloader' if board.loader else 'on'}")
+    agent = Agent(on_lines)
     base = imu.Base()
     sensor = imu.Sensor(model, base) if model else None
     screen = Screen(args.ram)

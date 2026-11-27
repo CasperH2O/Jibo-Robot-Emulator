@@ -69,6 +69,11 @@ for b in /sys/class/backlight/*; do echo "$b brightness=$(cat "$b/brightness" 2>
 ls /sys/class/gpio 2>&1
 cat /sys/kernel/debug/gpio 2>&1 | head -80
 
+section "motor boards as the device tree names them"
+for f in /proc/device-tree/jibo-bodyboards/*/part /proc/device-tree/jibo-bodyboards/*/revision; do
+    echo "$f=$(tr -d '\0' < "$f" 2>&1)"
+done
+
 section "kernel modules"
 cat /proc/modules 2>&1 | awk '{print $1, $2}'
 

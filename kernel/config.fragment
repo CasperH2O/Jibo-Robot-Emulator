@@ -126,6 +126,8 @@ enable BACKLIGHT_CLASS_DEVICE
 disable LCD_CLASS_DEVICE
 disable BACKLIGHT_GENERIC
 enable GPIO_SYSFS
+# The robot's board-firmware updater reads which motor boards it has from /proc/device-tree.
+enable PROC_DEVICETREE
 enable SPI
 enable SPI_MASTER
 enable SPI_SPIDEV

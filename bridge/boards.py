@@ -3,7 +3,12 @@
 Each of the robot's three boards (neck, torso, pelvis) drives one motor. The pelvis board also
 has the light ring and the battery charger; the neck board has the head touch pads. A board
 answers requests, and after a stream command it reports its state periodically.
+
+The main board powers the boards through two of its lines and, with a third, has them start
+their bootloader instead of their firmware, which is how the robot gives them a new firmware
+(Lines below; bridge/board_bootloader.py).
 """
+from . import board_bootloader
 from . import packets as P
 
 # Command modes as a board reports them, and the command packet that selects each.
@@ -52,6 +57,13 @@ class Motor:
         self.command = {}
         self.deadline = None  # monotonic time after which the last command no longer holds
         self.timed_out = False
+        self.index_count = 0
+
+    def restart(self):
+        """The board starts anew: the shaft is where it was, and the board no longer knows."""
+        self.start = self.zero = self.angle
+        self.velocity = 0.0
+        self.mode, self.command, self.deadline, self.timed_out = IDLE, {}, None, False
         self.index_count = 0
 
     def set(self, mode, command, now):
@@ -172,15 +184,47 @@ class Board:
         self.pads = list(range(6))  # for each touch key, the head pad it is to the body service
         self.facts = BOARDS[name]
         self.battery = Battery() if 'battery' in extras else None
+        self.received = {}  # packet id -> count, for diagnostics
+        self.overrides = {}  # packet id -> {field: value} forced into reports, for experiments
+        self.memory = board_bootloader.Memory()  # the chip's flash, for a firmware it is given
+        self.flashed = 0  # how many times a program was started from the bootloader
+        self.powered = True
+        self.restart(now)
+
+    def restart(self, now, in_bootloader=False):
+        """The board starts, at power-on or after a reset: its firmware, or its chip's
+        bootloader when its boot line says so. Nothing but its flash survives."""
+        self.started = self.last_step = now
+        self.motor.restart()
+        self.led = [0, 0, 0]
         # Control settings a client may read back and change; this model does not use them.
         self.config = dict(kfv=0.0, kfa=0.0, outLimit=2.5, kv=0.0000759, rMotor=7.0,
                            ticksPerRev=MOTOR_TICKS, velFilter=0.1,
                            **{key: self.facts[key] for key in ('kp', 'ki', 'kd', 'iLimit')})
         self.periods = {}  # packet id -> seconds between reports
         self.due = {}
-        self.last_step = self.started
-        self.received = {}  # packet id -> count, for diagnostics
-        self.overrides = {}  # packet id -> {field: value} forced into reports, for experiments
+        self.memory.power_on()
+        self.loader = board_bootloader.Bootloader(self.memory) if in_bootloader else None
+
+    def power(self, on, now, in_bootloader=False):
+        """The board's supply is switched on or off."""
+        self.powered, self.loader = on, None
+        if on:
+            self.restart(now, in_bootloader)
+
+    @property
+    def running(self):
+        """Whether the board's firmware runs: it has power and is not in its bootloader."""
+        return self.powered and self.loader is None
+
+    def bootloader(self, data, now):
+        """What the chip's bootloader answers to bytes on the line. A program it is told to
+        start is the firmware it was given; the board starts anew as the emulated board."""
+        answer = self.loader.feed(data)
+        if self.loader.left is not None:
+            self.flashed += self.loader.left != 'reset'
+            self.restart(now)
+        return answer
 
     def timestamp(self, now):
         return int((now - self.started) * 1000) & 0xFFFFFFFF
@@ -240,6 +284,9 @@ class Board:
     # -- periodic reports ----------------------------------------------------------------
     def tick(self, now):
         """Advance the motor and return the state reports that are due."""
+        if not self.running:
+            self.last_step = now
+            return []
         self.motor.step(now - self.last_step, now)
         if self.battery:
             self.battery.step(now - self.last_step)
@@ -283,32 +330,92 @@ class Board:
                 'velocity': motor.velocity / motor.ticks_per_rev, 'mode': motor.mode,
                 'flags': motor.flags, 'indexed': bool(motor.index_count), 'command': motor.command,
                 'led': [value / MAX_LED for value in self.led], 'streaming': bool(self.periods),
+                'powered': self.powered, 'bootloader': self.loader is not None,
+                'firmware': {'given': self.flashed, 'bytes': self.memory.written},
                 **({'battery': self.battery.state()} if self.battery else {}),
                 **({'keys': list(self.touch)} if 'touch' in self.extras else {}),
                 'received': {P.NAMES.get(k, str(k)): v for k, v in sorted(self.received.items())}}
 
 
 class Port:
-    """One serial line with the boards that share it."""
+    """One serial line with the boards that share it.
+
+    The line is wired to the first board; a second one is reached through the first, which
+    passes its frames on. Told to (the packet FLASH_MODE), the first board passes the bare
+    line through instead, so that the bootloader of the board behind it can be spoken to,
+    until it is itself powered off and on."""
 
     def __init__(self, name, boards):
         self.name = name
+        self.first = boards[0]
         self.boards = {board.address: board for board in boards}
+        self.through = None  # the board behind, while the line is passed through to it
         self.decoder = P.Decoder()
         self.unknown = 0
 
+    def power(self, on, now, in_bootloader=False):
+        """The supply of this line's boards is switched; the boot line goes to all of them."""
+        self.through, self.decoder = None, P.Decoder()
+        for board in self.boards.values():
+            board.power(on, now, in_bootloader)
+
     def receive(self, data, now):
+        if not self.first.powered:
+            return b''
+        heard = self.first if self.first.loader else self.through
+        if heard and heard.loader:
+            return heard.bootloader(data, now)
         out = []
         for packet_id, destination, source, payload in self.decoder.feed(data):
             board = self.boards.get(destination)
-            if board is None or source != P.HOST:
+            if board is None or source != P.HOST or not board.running or (heard and board is not heard):
                 self.unknown += 1
                 continue
+            if packet_id == P.FLASH_MODE and board is self.first and len(self.boards) > 1 and not heard:
+                self.through = next(other for other in self.boards.values() if other is not board)
+                break  # what follows on the line is for the board behind
             out += board.handle(packet_id, payload, now)
         return b''.join(out)
 
     def tick(self, now):
         return b''.join(frame for board in self.boards.values() for frame in board.tick(now))
+
+
+class Lines:
+    """The main board's lines to the motor boards, as the robot's own tools describe them
+    (docs/PROVENANCE.md): line 140 powers the head's board, line 82 the torso's and the
+    pelvis's, and a board that is powered on while line 81 is high starts its chip's
+    bootloader instead of its firmware, and stays in it until it is told to start a program
+    or loses its power.
+
+    update() takes the lines as our kernel reports them (kernel/stubs/vhw-board.c):
+    "line=level/changes" for every line that is high or was ever driven. Until a first report
+    comes the boards are on, and with a kernel that sends none they stay on."""
+    BOOT, POWER = 81, {140: 'ttyTHS0', 82: 'ttyTHS1'}
+
+    def __init__(self, ports):
+        self.ports = {port.name: port for port in ports}
+        self.seen = None  # line -> (level, changes) at the last report
+
+    def update(self, report, now):
+        lines = {}
+        for word in report.split():
+            line, _, state = word.partition('=')
+            level, _, changes = state.partition('/')
+            try:
+                lines[int(line)] = (int(level), int(changes))
+            except ValueError:
+                continue
+        boot = bool(lines.get(self.BOOT, (0, 0))[0])
+        for line, name in self.POWER.items():
+            level, changes = lines.get(line, (0, 0))
+            before = (self.seen or {}).get(line, (1, changes) if self.seen is None else (0, 0))
+            if level != before[0]:
+                self.ports[name].power(bool(level), now, boot)
+            elif changes != before[1]:  # it went the other way and back between two reports
+                self.ports[name].power(not level, now, boot)
+                self.ports[name].power(bool(level), now, boot)
+        self.seen = lines
 
 
 def robot(now=0.0):

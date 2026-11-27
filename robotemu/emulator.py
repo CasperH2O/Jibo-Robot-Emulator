@@ -28,6 +28,7 @@ QEMU = Path(os.environ.get('ROBOTEMU_QEMU') or (OWN_QEMU if OWN_QEMU.exists()
 QEMU_LIBS = SYSTEM / 'host/usr/lib/x86_64-linux-gnu'
 BOOT = SYSTEM / 'kernel/arch/arm/boot'
 GUEST_ADDRESS = '172.24.84.101'  # the robot's own static eth0 address
+HOST_ADDRESS = '172.24.84.1'     # the host as the robot sees it, and its way out when it is given one
 # The robot's ports are reachable on the host's loopback address at PORT_BASE + port, so a
 # virtual robot does not collide with other software that uses the robot's port numbers.
 PORT_BASE = 20000
@@ -131,6 +132,10 @@ class Emulator:
         append = (f'console=ttyAMA0,115200 root=/dev/mmcblk0p{root} rw rootwait '
                   'vt.global_cursor_default=0 net.ifnames=0 vhw.shell=ttyAMA3 '
                   f'vhw.agent=1 vhw.timescale={self.timescale} {SOUND} {WIFI}')
+        if self.profile.get('internet'):
+            # A robot's way to the internet is the Wi-Fi network it has joined. The virtual
+            # robot's radio has none in range: its wired port gets the default route instead.
+            append += f' vhw.gateway={HOST_ADDRESS}'
 
         def port(name):
             return ['-chardev', f'socket,id={name},path={name}.sock,server=on,wait=off,'
@@ -151,7 +156,7 @@ class Emulator:
                 '-device', 'virtio-blk-device,drive=boot0,serial=mmcblk0boot0',
                 '-drive', 'file=../boot1.img,format=raw,if=none,id=boot1',
                 '-device', 'virtio-blk-device,drive=boot1,serial=mmcblk0boot1',
-                '-nic', f'user,model=lan9118,net=172.24.84.0/24,host=172.24.84.1{forwards}',
+                '-nic', f'user,model=lan9118,net=172.24.84.0/24,host={HOST_ADDRESS}{forwards}',
                 '-display', 'none', '-monitor', 'none',
                 *port('console'),                     # ttyAMA0: kernel and init messages
                 *port('ttyTHS0'),                     # ttyAMA1: the neck motor board
@@ -161,6 +166,10 @@ class Emulator:
                 '-device', 'virtio-serial-device',
                 '-chardev', 'socket,id=agent,path=agent.sock,server=on,wait=off',
                 '-device', 'virtserialport,chardev=agent,name=vhw.agent',
+                # The robot's third board serial port, ttyTHS2, which nothing is wired to on a
+                # robot whose pelvis board is reached through the torso's: a console of the same
+                # paravirtual device (/dev/hvc0), since the machine's four serial ports are taken.
+                '-chardev', 'null,id=ttyTHS2', '-device', 'virtconsole,chardev=ttyTHS2',
                 '-qmp', 'unix:qmp.sock,server=on,wait=off',
                 # A robot that restarts itself ends this QEMU; the bridge hears why on a monitor
                 # of its own and has the launcher start the robot again (start: again=True).
@@ -297,16 +306,18 @@ class Emulator:
         has nothing more to start."""
         deadline = time.monotonic() + seconds
         while (left := deadline - time.monotonic()) > 0:
-            state = self.started(left)
-            if state:
+            if not self.pid():
+                return False  # the robot is off
+            # Is a system manager running, or init still on its way to starting one? (Init
+            # starts the login prompt when its start-up scripts are through.) Asked first: a
+            # robot whose firewall drops what nobody listens for leaves a question to a system
+            # manager that has ended unanswered for as long as we care to wait.
+            try:
+                absent, _ = self.execute('pgrep -x jibo-system-man >/dev/null || ! pgrep -x getty >/dev/null', 20)
+            except (OSError, TimeoutError, RuntimeError, ValueError):
+                absent = 0  # the robot does not answer yet
+            if absent or self.started(left):
                 return True
-            if state is None:
-                try:  # is a system manager running, or init still on its way to starting one?
-                    absent, _ = self.execute('pgrep -x jibo-system-man >/dev/null || pgrep -x rcS >/dev/null', 20)
-                except (OSError, TimeoutError, RuntimeError, ValueError):
-                    absent = 0  # the robot does not answer yet
-                if absent:
-                    return True
             time.sleep(2)
         return False
 

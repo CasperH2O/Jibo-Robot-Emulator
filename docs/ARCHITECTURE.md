@@ -69,9 +69,9 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 
 | Hardware | Guest sees | Stand-in | Browser side | Status |
 |---|---|---|---|---|
-| 3 motor boards on 2 serial ports | `/dev/ttyTHS0`, `/dev/ttyTHS1` (links to the machine's serial ports) | `bridge/boards.py` on the host: motor model with indexing, light ring, a battery that runs down and charges, its charger, the head's touch pads | Joint angles and light ring; buttons for the head pads; a charge slider, "on its charger" and "battery in the robot" | Works: `smoke/p1-services.py`, `smoke/handling.py` |
+| 3 motor boards on 2 serial ports | `/dev/ttyTHS0`, `/dev/ttyTHS1` (links to the machine's serial ports); `/dev/ttyTHS2`, which nothing is wired to | `bridge/boards.py` on the host: motor model with indexing, light ring, a battery that runs down and charges, its charger, the head's touch pads; the boards' supply and boot lines, and their chip's bootloader, which takes a firmware (`bridge/board_bootloader.py`) | Joint angles and light ring; buttons for the head pads; a charge slider, "on its charger" and "battery in the robot" | Works: `smoke/p1-services.py`, `smoke/handling.py` |
 | Inertial sensor (SPI) | `/dev/spidev1.0` | `kernel/stubs/vhw-board.c` models the chip's registers; the bridge sets what it measures and how fast it turns from the body's pose and from where the whole robot is (`bridge/imu.py`), through the guest agent | Sliders to tip and turn the whole robot; buttons to lift and drop it | Works: the body service reports the turning, the tipping (with its lockout) and the fall (`smoke/handling.py`) |
-| Temperatures, fan, backlight, GPIO | The robot's own sysfs paths | `kernel/stubs/vhw-board.c`: fixed values, remembered settings | Backlight sets screen brightness | Works (P1) |
+| Temperatures, fan, backlight, GPIO | The robot's own sysfs paths | `kernel/stubs/vhw-board.c`: fixed values, remembered settings; the lines that power the motor boards and select their bootloader are passed to the emulated boards | Backlight sets screen brightness | Works (P1) |
 | Watchdog | `/dev/watchdog` | The kernel's software watchdog | none | Works (P1) |
 | Microphone array | Sound card `ADC` | Loopback card with the real card's name; the bridge plays sound into its other end with the robot's `aplay` (`bridge/audio.py`) | Hold-to-talk | Works (P3): the robot recognises its wake word in sound sent this way |
 | Speaker | Sound card `TLV320DAC3100` | The same, reversed, with the robot's `arecord` | Played when the robot pauses | Works (P3): the robot's voice is intelligible |
@@ -128,6 +128,7 @@ Lines over a virtio serial port (`agent.sock` on the host side), spoken by `vhw/
 | to the robot | `power 1` / `power 0` | The power key goes down / up |
 | from the robot | `out ID HEX` | Output of command ID, hex-encoded |
 | from the robot | `end ID STATUS` | Command ID finished with this exit status |
+| from the robot | `gpio LINE=LEVEL/CHANGES ...` | The main board's GPIO lines that are high or were ever driven, with how often each has changed: sent once the host has spoken, and at every change. Lines 81, 82 and 140 select the motor boards' bootloader and power them |
 
 ### Virtual hardware API
 
@@ -147,7 +148,7 @@ that merely resolves to this machine, gets 403.
 | Request | Answer |
 |---|---|
 | `GET /` | The built-in page (`web/index.html`): screen, light ring, joint angles, touch, power button, sound. `GET /?view=screen` is the same page with nothing but the screen, filling the window, for a client that shows the robot its own way and puts the screen in a frame (`&sound=1` also asks it to play the robot's voice) |
-| `GET /state` | JSON: `cloud` (the gateway's routes and counters, `streams` being the robot's speech-hub and notification connections; or null), `gl` (where the skill's WebGL is drawn: browsers connected, pages with the script, batches passed), `joints` (neck, torso, pelvis angles in radians, as the robot's body service reports them), `boards` (per board: position in turns, velocity, mode, flags, `led` as red, green, blue from 0 to 1, packet counts; the pelvis board also `battery`: `docked`, `level` from 0 to 1, `present`, `volts`), `pads` (the six head pads, touched or not), `base` (where the whole robot is: `roll`, `pitch`, `yaw` in degrees, and the `push` on it in g), `screen` size, `agent`, `timescale` |
+| `GET /state` | JSON: `cloud` (the gateway's routes and counters, `streams` being the robot's speech-hub and notification connections; or null), `gl` (where the skill's WebGL is drawn: browsers connected, pages with the script, batches passed), `joints` (neck, torso, pelvis angles in radians, as the robot's body service reports them), `boards` (per board: position in turns, velocity, mode, flags, `led` as red, green, blue from 0 to 1, packet counts, `powered`, `bootloader` (it is in its chip's bootloader), `firmware` (how often it was given one, and the bytes written to its flash); the pelvis board also `battery`: `docked`, `level` from 0 to 1, `present`, `volts`), `pads` (the six head pads, touched or not), `base` (where the whole robot is: `roll`, `pitch`, `yaw` in degrees, and the `push` on it in g), `screen` size, `agent`, `timescale` |
 | `GET /screen.png` | The robot's screen now, 1280 × 720 |
 | `GET /screen` | JSON: its size, the share of it that is lit, a checksum that changes when the picture does |
 | `GET /screen/pixel?x=&y=` | JSON: the colour of one point |

@@ -121,6 +121,13 @@ OVERRIDES = (
 
 # Where the robot mounts its partitions (its /etc/fstab), longest path first.
 MOUNTS = (('/usr/local', 'services'), ('/var', 'var'), ('/opt', 'skills'), ('', 'root'))
+# The robot's updater unmounts the services partition to put a new one in its place, and
+# empties a skill's directory before it unpacks the new skill. A file of ours mounted over one
+# of theirs would stop both, so in a start in which the updater has work to do nothing is
+# mounted there. No service or skill runs in such a start: the updater works before the system
+# manager is started, and ends in a restart.
+UPDATED = ('/usr/local/', '/opt/')
+WORK_LIST = ('var', '/jibo/ota.json')  # the updater's list of updates, and how far it has got
 
 
 def read(profile, partition, path, missing_ok=False):
@@ -144,6 +151,23 @@ def read_robot(profile, path, missing_ok=False, root='rootfsA'):
     return read(profile, root if partition == 'root' else partition, path[len(prefix):], missing_ok)
 
 
+def updating(profile):
+    """Whether the robot's updater has work to do at this start: its list names an update that
+    is not installed yet. (With all of them installed the list is still there, until the
+    updater has seen the system manager come up.)"""
+    content = read(profile, *WORK_LIST, missing_ok=True)
+    try:
+        return bool(content) and json.loads(content).get('idx') is not None
+    except ValueError:
+        return False  # a list the updater cannot read either
+
+
+def _allowed(files, profile):
+    if not updating(profile):
+        return files
+    return {path: content for path, content in files.items() if not path.startswith(UPDATED)}
+
+
 def build(profile, timescale, root='rootfsA'):
     """{path in the running robot: new content} for this emulator, started from partition `root`."""
     files = {}
@@ -153,7 +177,7 @@ def build(profile, timescale, root='rootfsA'):
             files[target] = content
     # The certificate authority of this emulator's cloud gateway, added to the robot's trust files.
     files.update(cloud.trust(profile, lambda path: read_robot(profile, path, root=root)))
-    return files
+    return _allowed(files, profile)
 
 
 def seeds(profile, root='rootfsA'):
@@ -167,5 +191,5 @@ def additions(profile):
     if not SOFTWARE_GL.exists():
         return {}
     electron = json.loads(read(profile, *SYSTEM_MANAGER))['SystemManager']['skill']['executable']
-    return {electron.rsplit('/', 1)[0] + '/libosmesa.so': SOFTWARE_GL.read_bytes(),
-            electron + WRAPPED: _wrapper(electron).encode()}
+    return _allowed({electron.rsplit('/', 1)[0] + '/libosmesa.so': SOFTWARE_GL.read_bytes(),
+                     electron + WRAPPED: _wrapper(electron).encode()}, profile)

@@ -10,6 +10,8 @@
  * Kernel command line options it reads:
  *   root=/dev/...        the root partition (as on the robot)
  *   vhw.shell=<tty>      serve a root shell on this serial port, for the host's tooling
+ *   vhw.agent=1          run the guest agent
+ *   vhw.gateway=<addr>   give the robot a default route through this address
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -19,6 +21,7 @@
 #include <limits.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
+#include <net/route.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -374,6 +377,9 @@ static void input_travel(void)
  * To the host:
  *   out ID HEX           some output of command ID (stdout and stderr), hex-encoded
  *   end ID STATUS        command ID has finished with this exit status
+ *   gpio LINE=LEVEL/CHANGES ...   the main board's GPIO lines that are high or were ever
+ *                        driven, once the host has spoken and again whenever one changes: some
+ *                        of them power the motor boards, which the host emulates
  */
 #define JOBS 16
 static struct job {
@@ -397,6 +403,28 @@ static void agent_send(int port, const char *text)
 			length -= n;
 		}
 	}
+}
+
+/* The GPIO lines as our kernel's stand-in lists them (kernel/stubs/vhw-board.c). The file is
+ * there once the robot's init has mounted /sys, and not at all with a kernel built before it
+ * existed. */
+#define LINES_FILE "/sys/devices/platform/vhw-board/gpio_lines"
+static int lines = -1, lines_tries = 1200;
+
+static void agent_lines(int port, int tell)
+{
+	char text[4200] = "gpio ";
+	ssize_t n;
+
+	if (lines < 0 || lseek(lines, 0, SEEK_SET) < 0)
+		return;
+	n = read(lines, text + 5, 4096);	/* reading it is what arms the next poll() */
+	if (n <= 0 || !tell)
+		return;
+	text[5 + n] = '\0';
+	if (text[4 + n] != '\n')
+		strcat(text, "\n");
+	agent_send(port, text);
 }
 
 static void agent_run(int port, const char *id, const char *command, int with_input)
@@ -596,9 +624,9 @@ static void serve_agent(void)
 	signal(SIGPIPE, SIG_IGN);	/* a command or connection that has gone must not end the agent */
 	input_create_all();
 	for (;;) {
-		struct pollfd fds[1 + JOBS];
+		struct pollfd fds[2 + JOBS];
 		struct job *polled[JOBS];
-		int count = 1;
+		int count = 1, told = 0, wait;
 
 		/* The machine has one virtio serial device, with one port; its number varies. */
 		for (port = -1, device = 0; port < 0 && device < 32; device++) {
@@ -620,13 +648,25 @@ static void serve_agent(void)
 				fds[count].fd = jobs[i].out;
 				fds[count++].events = POLLIN;
 			}
-			i = poll(fds, count, input_due());
+			wait = input_due();
+			if (lines < 0 && lines_tries > 0) {
+				lines_tries--;
+				lines = open(LINES_FILE, O_RDONLY | O_CLOEXEC);
+				if (lines < 0 && wait > 250)
+					wait = 250;	/* look again soon: /sys is mounted early */
+			}
+			fds[count].fd = lines;	/* after the commands; poll() skips it while it is -1 */
+			fds[count].events = POLLPRI;
+			fds[count].revents = 0;
+			i = poll(fds, count + 1, wait);
 			if (i < 0 && errno != EINTR)
 				break;
 			input_travel();
 			for (i = 1; i < count; i++)
 				if (fds[i].revents)
 					agent_job_output(port, polled[i - 1]);
+			if (fds[count].revents & (POLLPRI | POLLERR))
+				agent_lines(port, told);
 			if (fds[0].revents & POLLIN) {
 				ssize_t n = read(port, line + used, sizeof(line) - 1 - used);
 				char *end;
@@ -640,6 +680,10 @@ static void serve_agent(void)
 					agent_line(port, line);
 					used -= end + 1 - line;
 					memmove(line, end + 1, used + 1);
+				}
+				if (!told && lines >= 0) {	/* a host is there: say where the lines are */
+					agent_lines(port, 1);
+					told = 1;
 				}
 				if (used == sizeof(line) - 1)
 					used = 0;	/* an overlong line: drop it */
@@ -863,6 +907,39 @@ static void serve_overrides(void)
 	_exit(0);
 }
 
+/* The robot's way out. A robot gets its default route from the Wi-Fi network it joins; the
+ * virtual robot's radio never finds one. When the profile gives the robot the internet, the
+ * route goes through its wired port instead, as soon as the robot's own init has given that
+ * port its address. */
+static void serve_gateway(const char *address)
+{
+	struct rtentry route;
+	struct sockaddr_in *gateway = (struct sockaddr_in *)&route.rt_gateway;
+	int fd, tries;
+
+	memset(&route, 0, sizeof route);
+	route.rt_dst.sa_family = AF_INET;
+	route.rt_genmask.sa_family = AF_INET;
+	gateway->sin_family = AF_INET;
+	route.rt_flags = RTF_UP | RTF_GATEWAY;
+	if (inet_pton(AF_INET, address, &gateway->sin_addr) != 1) {
+		say("gateway %s: not an address", address);
+		return;
+	}
+	if (fork() != 0)
+		return;
+	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	for (tries = 0; tries < 3000; tries++) {
+		if (ioctl(fd, SIOCADDRT, &route) == 0 || errno == EEXIST) {
+			say("default route through %s", address);
+			_exit(0);
+		}
+		usleep(100000);	/* the gateway is out of reach until the port has its address */
+	}
+	say("gateway %s: %s", address, strerror(errno));
+	_exit(1);
+}
+
 /* Give the sound cards the names the robot's software opens them by ("hw:ADC", ...). The
  * kernel command line cannot do this for built-in drivers: it would name the first card after
  * the whole comma-separated list. */
@@ -897,8 +974,9 @@ int main(void)
 		{ NEWROOT "/dev/ttyS0", "ttyAMA0" },	/* console */
 		{ NEWROOT "/dev/ttyTHS0", "ttyAMA1" },	/* neck motor board */
 		{ NEWROOT "/dev/ttyTHS1", "ttyAMA2" },	/* pelvis and torso motor boards */
+		{ NEWROOT "/dev/ttyTHS2", "hvc0" },	/* nothing: the robot's tools still open it */
 	};
-	char cmdline[2048] = "", root[128], shell[32], agent[32];
+	char cmdline[2048] = "", root[128], shell[32], agent[32], gateway[32];
 	int fd, tries;
 	size_t i;
 	ssize_t n;
@@ -915,6 +993,7 @@ int main(void)
 	option(cmdline, "root=", root, sizeof root);
 	option(cmdline, "vhw.shell=", shell, sizeof shell);
 	option(cmdline, "vhw.agent=", agent, sizeof agent);
+	option(cmdline, "vhw.gateway=", gateway, sizeof gateway);
 	if (!root[0]) {
 		errno = EINVAL;
 		fail("no root= on the kernel command line");
@@ -950,6 +1029,8 @@ int main(void)
 		serve_shell(shell);
 	if (agent[0] == '1')
 		serve_agent();
+	if (gateway[0])
+		serve_gateway(gateway);
 
 	/* Become the robot's root filesystem and run its own init. */
 	if (chdir(NEWROOT) < 0 || mount(".", "/", NULL, MS_MOVE, NULL) < 0 || chroot(".") < 0 ||

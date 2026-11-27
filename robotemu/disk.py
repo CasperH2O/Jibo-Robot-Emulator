@@ -83,7 +83,12 @@ def _seed_var(original, profile, work):
     if not backup or strip:
         files['/jibo/identity.json'] = json.dumps(identity(profile)) + '\n'
     if strip:
-        files['/etc/hostname'] = identity(profile)['name'] + '\n'
+        name = identity(profile)['name']
+        files['/etc/hostname'] = name + '\n'
+        # The robot's hosts file gives its own name an address: that line gets the new name.
+        hosts = _run('debugfs', '-R', 'cat /etc/hosts', str(original), capture_output=True, text=True).stdout
+        files['/etc/hosts'] = ''.join(f'127.0.1.1\t{name}\n' if line.split()[:1] == ['127.0.1.1'] else line
+                                      for line in hosts.splitlines(keepends=True))
     if not files:
         return original
     seeded = work / 'var.ext4'

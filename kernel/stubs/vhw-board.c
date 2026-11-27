@@ -10,12 +10,16 @@
  *   /sys/class/thermal/thermal_zone0..5   fixed temperatures
  *   /sys/class/hwmon/hwmon0..6            fixed temperatures and voltages, a fan PWM value
  *   /sys/class/backlight/backlight.9      brightness 0..10
- *   /sys/class/gpio                       lines 16..255, remembered but connected to nothing
+ *   /sys/class/gpio                       lines 16..255, remembered; the host can follow them
  *   /dev/spidev1.0                        an ICM-20608-G that lies still
  *
  * The sensed motion can be changed while running (units: milli-g and milli-degrees/second):
  *   /sys/devices/platform/vhw-board/imu_accel   "x y z"
  *   /sys/devices/platform/vhw-board/imu_gyro    "x y z"
+ *
+ * The GPIO lines that were ever driven or are high, each as "line=level/changes", for the host
+ * to follow; poll() on the file wakes at every change:
+ *   /sys/devices/platform/vhw-board/gpio_lines
  */
 #include <linux/backlight.h>
 #include <linux/err.h>
@@ -29,6 +33,7 @@
 #include <linux/spi/spi.h>
 #include <linux/string.h>
 #include <linux/thermal.h>
+#include <linux/workqueue.h>
 
 /* ---- thermal zones -------------------------------------------------------------------- */
 
@@ -182,10 +187,43 @@ static int vhw_gpio_get(struct gpio_chip *chip, unsigned int offset)
 	return vhw_gpio_level[offset];
 }
 
+/*
+ * Some lines lead somewhere on a robot: three of them power its motor boards and choose
+ * whether those start their firmware or their bootloader. The boards are emulated on the host,
+ * so the host is told: gpio_lines lists each line with its level and how often it has changed
+ * (a line that went down and up again between two readings is then not missed), and whoever
+ * polls the file is woken at a change.
+ */
+static u32 vhw_gpio_changes[VHW_GPIO_LINES];
+static struct device *vhw_gpio_device;
+
+static void vhw_gpio_tell(struct work_struct *work)
+{
+	sysfs_notify(&vhw_gpio_device->kobj, NULL, "gpio_lines");
+}
+static DECLARE_WORK(vhw_gpio_work, vhw_gpio_tell);
+
 static void vhw_gpio_set(struct gpio_chip *chip, unsigned int offset, int value)
 {
+	if (vhw_gpio_level[offset] == !!value)
+		return;
 	vhw_gpio_level[offset] = !!value;
+	vhw_gpio_changes[offset]++;
+	schedule_work(&vhw_gpio_work);	/* a line may be driven where sleeping is not allowed */
 }
+
+static ssize_t gpio_lines_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	ssize_t length = 0;
+	unsigned int i;
+
+	for (i = 0; i < VHW_GPIO_LINES && length < PAGE_SIZE - 32; i++)
+		if (vhw_gpio_level[i] || vhw_gpio_changes[i])
+			length += sprintf(buf + length, "%u=%u/%u ", i + VHW_GPIO_BASE,
+					  vhw_gpio_level[i], vhw_gpio_changes[i]);
+	return length + sprintf(buf + length, "\n");
+}
+static DEVICE_ATTR(gpio_lines, 0444, gpio_lines_show, NULL);
 
 static int vhw_gpio_direction_output(struct gpio_chip *chip, unsigned int offset, int value)
 {
@@ -411,7 +449,11 @@ static int vhw_board_probe(struct platform_device *pdev)
 					     &backlight)))
 		return -ENODEV;
 	vhw_gpio.dev = dev;
+	vhw_gpio_device = dev;
 	error = gpiochip_add(&vhw_gpio);
+	if (error)
+		return error;
+	error = device_create_file(dev, &dev_attr_gpio_lines);
 	if (error)
 		return error;
 	return vhw_imu_register(dev);

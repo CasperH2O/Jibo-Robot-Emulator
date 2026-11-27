@@ -36,8 +36,14 @@ scripts/emu clone start
   ([DEVIATIONS.md](DEVIATIONS.md), Time).
 - A robot that was never set up shows its first-time set-up and stays there: set-up needs a
   camera, which the virtual robot lacks.
-- To keep several clones, copy `profiles/clone.json` under another name with that `"name"`
-  and image `"id"`.
+- To keep several clones, copy `profiles/clone.json` under another name with that `"name"`.
+  With the same image `"id"` they are built from the same backup, which is never changed;
+  each has its own disk. `profiles/be.json` is such a copy, for the upgrade of a robot that
+  was never set up to BE/5x1.
+- A clone reaches the host and nothing else. `"internet": true` in its profile gives it a way
+  out, as a robot has through its Wi-Fi ([DEVIATIONS.md](DEVIATIONS.md), Machine and kernel).
+  Give it a made-up identity first (`"strip_identity": true`) unless the robot itself is
+  switched off for good: what a clone tells a server, it tells it as that robot.
 
 ## Giving the robot a cloud
 
