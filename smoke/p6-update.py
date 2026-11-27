@@ -94,8 +94,11 @@ def run(machine, profile):
         return
     machine.put(PACKAGE, package())
     started, pids, roots = time.monotonic(), [machine.pid()], [before]
+    # With the display and its key named, as the robot's own start-up script calls it: the
+    # program draws its progress on the screen, and ends in an error when it cannot.
     code, output = machine.execute(
-        f'jibo-apply-update --source {PACKAGE} --subsystem os --from installed --to robot-emu-test '
+        f'DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority jibo-apply-update --source {PACKAGE} '
+        '--subsystem os --from installed --to robot-emu-test '
         '--destination / --filter none', timeout=120)
     check('the robot\'s update program takes the update and asks for a restart', code == 0, output.strip()[-200:])
 

@@ -88,7 +88,7 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Piece | Where | What it does |
 |---|---|---|
 | Launcher | `robotemu/`, `scripts/` | Fetches and unpacks an image, builds the disk, starts and stops QEMU and the bridge (a stop waits for the end of the robot's start-up), chooses the root partition as the bootloader would, keeps and restores snapshots of the disk, installs and starts skills through the robot's system manager |
-| Kernel | `kernel/` | Upstream 3.10.104 configuration, two stand-in drivers (`stubs/`), six small patches (`patches/`) |
+| Kernel | `kernel/` | Upstream 3.10.104 configuration, two stand-in drivers (`stubs/`), eight small patches (`patches/`) |
 | Software OpenGL | `gl/` | Builds Mesa's off-screen renderer for the skill runtime |
 | Built-in page | `web/` | The robot's screen and body in a browser, served by the bridge. `gl-robot.js` is the script that reports a skill's WebGL calls from inside the robot; `gl.js` carries them out in the page |
 | WebGL forwarding | `bridge/gl.py`, `bridge/gl_state.py`, `bridge/ws.py` | Puts the reporting script into the skill's pages, passes the calls to the browsers, and keeps what each context holds so a browser can join at any time |

@@ -358,7 +358,8 @@
   setInterval(function () { flush(false); }, 100);   // for drawing done outside animation frames
   connect();
   // For the bridge: did this get here before the page could have made a WebGL context?
-  // (A page that already has a canvas may have one that was never seen being made.)
+  // A page whose own scripts have begun may have one that was never seen being made, on a
+  // canvas it has yet to put in the document.
   if (location.protocol === 'about:') return 'blank';
-  return document.readyState !== 'loading' && document.querySelector('canvas') ? 'late' : 'early';
+  return document.scripts.length || document.querySelector('canvas') ? 'late' : 'early';
 })();

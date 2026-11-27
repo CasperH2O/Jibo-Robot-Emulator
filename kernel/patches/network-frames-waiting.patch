@@ -1,0 +1,26 @@
+QEMU's model of the wired network chip raises "frames are waiting" only at the moment a frame
+arrives. The driver acknowledges that signal when it finds the chip empty, and counts on being
+told again about frames that came in between its look and its acknowledgement. Under QEMU it is
+not: when such a burst also fills the chip's buffer, later frames do not fit, nothing raises
+the signal again, and the port receives nothing more (seen 130 MB into a download: seven frames
+waiting, the buffer full, the signal clear and enabled). The driver looks once more after the
+acknowledgement.
+
+--- a/drivers/net/ethernet/smsc/smsc911x.c
++++ b/drivers/net/ethernet/smsc/smsc911x.c
+@@ -1228,10 +1228,14 @@
+ 		unsigned int rxstat = smsc911x_rx_get_rxstatus(pdata);
+ 
+ 		if (!rxstat) {
+-			unsigned int temp;
+ 			/* We processed all packets available.  Tell NAPI it can
+ 			 * stop polling then re-enable rx interrupts */
+ 			smsc911x_reg_write(pdata, INT_STS, INT_STS_RSFL_);
++			/* A frame may have come in just before that. */
++			rxstat = smsc911x_rx_get_rxstatus(pdata);
++		}
++		if (!rxstat) {
++			unsigned int temp;
+ 			napi_complete(napi);
+ 			temp = smsc911x_reg_read(pdata, INT_EN);
+ 			temp |= INT_EN_RSFL_EN_;
