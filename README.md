@@ -52,6 +52,8 @@ charger. `smoke/p0-boot.py`, `p1-services.py`, `p2-screen.py`, `p2-forwarding.py
 `p3-body.py` (each with the profile name, here `phoenix`) run the gate checks on a robot,
 `smoke/realtime.py` checks that it speaks, moves and listens at once without falling behind,
 `smoke/handling.py` that it notices being turned, tipped, dropped, touched and unplugged,
+`smoke/touch.py` that a finger on the screen is reported as a real panel reports one and lands
+where it is put,
 `smoke/skill-install.py` that a skill can be installed, started and removed,
 `smoke/p6-update.py` that the robot's own updater installs an OS update and restarts into it, and
 `smoke/fp-equal.py` that our QEMU's shorter floating-point arithmetic changes no result;

@@ -3,10 +3,19 @@
 A robot's bootloader (U-Boot) keeps its settings in the second boot area of the eMMC chip, where
 the robot's own tools read and write them (fw_printenv, fw_setenv). Its updater installs a new
 OS on the root partition that is not in use, sets `activeroot` to it with `upgrade_available`
-1, `bootcount` 0 and `bootlimit` 1, and restarts. U-Boot's documented boot counting does the
-rest: while `upgrade_available` is 1 it counts each start in `bootcount`, and once the count
-passes `bootlimit` it starts its alternative instead, here the other root partition. The
-updater, started from the new root, sees a count of 1 and removes `upgrade_available`.
+1, `bootcount` 0 and `bootlimit` 1, and restarts. U-Boot's documented boot counting and the
+commands in a robot's settings do the rest:
+
+- While `upgrade_available` is 1 each start is counted in `bootcount`; without it the count
+  of a start is 1.
+- A count within `bootlimit` runs `bootcmd`: start from the root partition `activeroot` names.
+- A count past it runs `altbootcmd`, which on a robot is `run switchroot && run bootcmd`:
+  `activeroot` becomes the other root partition, and that one is started.
+- `bootcmd` begins by saving the settings, so every start leaves its count behind, and a
+  switch of root partition stays.
+
+The updater, started from the new root, sees a count of 1 and removes `upgrade_available`. Until
+something does, every further start is past the limit and switches again.
 
 No bootloader runs in the emulator (the kernel is loaded directly), so the launcher does this when
 it starts the robot, on the same bytes: the files that are the robot's boot areas.
@@ -59,7 +68,7 @@ def write(profile, settings):
 
 def _number(settings, name, default):
     try:
-        return int(settings[name], 0)
+        return int(settings[name], 10)
     except (KeyError, ValueError):
         return default
 
@@ -68,14 +77,15 @@ def choose(profile):
     """Count this start as the bootloader would, and return the number of the root partition
     to start from (1 or 2)."""
     settings = read(profile)
-    active = _number(settings, 'activeroot', 1)
-    if active not in ROOTS:
-        active = 1
-    if _number(settings, 'upgrade_available', 0) != 1:
-        return active
-    count = _number(settings, 'bootcount', 0) + 1
+    if not settings:  # never written: nothing to count in, and nothing is saved
+        return 1
+    trial = _number(settings, 'upgrade_available', 0) != 0
+    count = (_number(settings, 'bootcount', 0) if trial else 0) + 1
+    limit = _number(settings, 'bootlimit', 0)
+    active = settings.get('activeroot')
+    if limit and count > limit:  # altbootcmd: the other root partition, from now on
+        active = '2' if active == '1' else '1'
+        settings['activeroot'] = active
     settings['bootcount'] = str(count)
     write(profile, settings)
-    # An update that has been started more often than its limit did not come up: back to the
-    # root it was installed from.
-    return active if count <= _number(settings, 'bootlimit', 0) else 3 - active
+    return int(active) if active in ('1', '2') else 1

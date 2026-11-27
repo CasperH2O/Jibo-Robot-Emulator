@@ -542,6 +542,8 @@ async def main():
     except OSError:
         model = None
         log('no ../body.json: the inertial sensor will not follow the body')
+    for board in body:
+        board.pads = pad_order(model)
     agent = Agent()
     base = imu.Base()
     sensor = imu.Sensor(model, base) if model else None

@@ -1,6 +1,6 @@
 """Build a virtual robot's disk from an image directory.
 
-The disk has the robot's partition table. Each partition receives the bytes of its image,
+The disk has the robot's partition table, sector for sector. Each partition receives the bytes of its image,
 unchanged, except var: it is per-robot state, and the profile seeds it the way first-time
 setup would (see docs/DEVIATIONS.md).
 """
@@ -17,16 +17,19 @@ from . import image
 from .paths import ROBOTS
 
 MIB = 1 << 20
-KIB = 1 << 10
-DISK_BYTES = 16 << 30  # QEMU's SD card device wants a power of two; the robot's is 14.7 GiB
-# name, size in bytes, image role written into it. Sizes as on a robot (docs/PROVENANCE.md).
+SECTOR = 512
+# As on a robot (docs/PROVENANCE.md): the eMMC chip's size, and the partitions one after the
+# other from the first sector a GPT leaves free up to the last.
+DISK_SECTORS = 30777344
+FIRST_SECTOR = 34
+# name, size in sectors, image role written into it.
 PARTITIONS = (
-    ('rootfsA', 1024000 * KIB, 'rootfs'),
-    ('rootfsB', 1024000 * KIB, 'rootfs'),  # flashing writes the same root image to both slots
-    ('recovery', 51200 * KIB, None),
-    ('services', 2048000 * KIB, 'services'),
-    ('var', 512000 * KIB, 'var'),
-    ('skills', 10729438 * KIB, 'skills'),
+    ('rootfsA', 2048000, 'rootfs'),
+    ('rootfsB', 2048000, 'rootfs'),  # flashing writes the same root image to both slots
+    ('recovery', 102400, None),
+    ('services', 4096000, 'services'),
+    ('var', 1024000, 'var'),
+    ('skills', 21458877, 'skills'),
 )
 TOOLS = '/usr/sbin:/sbin:/usr/bin:/bin'
 
@@ -121,14 +124,14 @@ def build(profile, force=False):
     partial = target / 'disk.img.part'
     partial.unlink(missing_ok=True)
     with partial.open('wb') as disk:
-        disk.truncate(DISK_BYTES)
-    layout, start = [], MIB
-    table = ['--clear']
-    for number, (name, size, role) in enumerate(PARTITIONS, 1):
-        table += ['--new', f'{number}:{start // 512}:{(start + size) // 512 - 1}',
-                  '--change-name', f'{number}:{name}']
-        layout.append({'number': number, 'name': name, 'start': start, 'size': size, 'image': role})
-        start += size
+        disk.truncate(DISK_SECTORS * SECTOR)
+    layout, start = [], FIRST_SECTOR
+    table = ['--clear', '--set-alignment=1']  # a robot's partitions are not aligned to anything
+    for number, (name, sectors, role) in enumerate(PARTITIONS, 1):
+        table += ['--new', f'{number}:{start}:{start + sectors - 1}', '--change-name', f'{number}:{name}']
+        layout.append({'number': number, 'name': name, 'start': start * SECTOR, 'size': sectors * SECTOR,
+                       'image': role})
+        start += sectors
     _run('sgdisk', *table, str(partial), capture_output=True)
     with tempfile.TemporaryDirectory(dir=target) as work, partial.open('r+b') as disk:
         sources = {role: images / f'{role}.ext4' for role in image.ROLES}
@@ -195,9 +198,10 @@ def snapshot(profile, name, force=False):
             shutil.copyfile(source.parent / f'{area}.img', kept)
         else:
             kept.unlink(missing_ok=True)
+    facts = json.loads((vm_dir(profile) / 'disk.json').read_text())  # among them, where the partitions are
     target.with_suffix('.json').write_text(json.dumps(
-        {'name': name, 'taken': time.strftime('%Y-%m-%d %H:%M:%S'),
-         'image': json.loads((vm_dir(profile) / 'disk.json').read_text()).get('image')}, indent=2) + '\n')
+        {'name': name, 'taken': time.strftime('%Y-%m-%d %H:%M:%S'), 'image': facts.get('image'),
+         'disk': facts}, indent=2) + '\n')
     return target
 
 
@@ -214,6 +218,12 @@ def restore(profile, name):
         else:
             live.unlink(missing_ok=True)
     (vm_dir(profile) / 'body.json').unlink(missing_ok=True)  # derived from the disk's image
+    try:
+        facts = json.loads(source.with_suffix('.json').read_text())['disk']
+    except (OSError, ValueError, KeyError):
+        facts = None  # a snapshot from before they were kept: of a disk laid out like this one
+    if facts:
+        (vm_dir(profile) / 'disk.json').write_text(json.dumps(facts, indent=2) + '\n')
     return source
 
 

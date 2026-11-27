@@ -15,9 +15,20 @@ INDEXED, ENABLED, BRAKED, MOVING, STALLED, TIMEOUT, FAULT = (1 << bit for bit in
 # Control flags in a motor command.
 DRIVE, FIND_INDEX = 0x01, 0x80
 
-MAX_PWM = 2000
+MAX_PWM = 1999  # a robot's boards report 471 where its body service shows 0.2356 of full
 MAX_LED = 1000
 MAX_CURRENT = 3102  # in the board's current-sense counts; the body service shows it as 2.35 A
+MOTOR_TICKS = 1336  # encoder ticks per turn of the motor itself, before its gears
+# What the boards of a robot report of themselves (docs/PROVENANCE.md): the board's revision,
+# the control settings of its motor (this model does not use them), its temperatures in
+# degrees Celsius, and the neck board's voltage on the sensor of a closed hatch in millivolts.
+BOARDS = {
+    'neck': dict(revision=7, kp=0.001, ki=0.0006, kd=0.0004, iLimit=1500.0, tMotor=42, tBoard=33, vHatch=237),
+    'torso': dict(revision=5, kp=0.0013, ki=0.0028, kd=0.0002, iLimit=892.857177734375, tMotor=30, tBoard=30),
+    'pelvis': dict(revision=1, kp=0.001, ki=0.0, kd=0.00018, iLimit=1500.0, tMotor=30, tBoard=30),
+}
+# An untouched head pad's count, by the body service's numbering of the pads.
+PAD_COUNTS = (374, 388, 436, 212, 270, 350)
 CATCH_UP = 4.0  # 1/s: how briskly the position loop closes a position error
 FRICTION = 20.0  # 1/s: how quickly an undriven axis coasts to a stop
 
@@ -110,14 +121,16 @@ class Battery:
     """The battery and its charger: a charge level that runs down off the charger and fills
     on it. A model with values of its own, not a cell's chemistry.
 
-    The voltage for a level is the one at which the robot's body service reports that share
-    of its capacity (measured: its estimate for each voltage from 13.0 to 16.4 V), so the
-    robot's own estimate follows the level, down to the empty battery at which it switches
-    itself off. A full battery lasts as long as the robot says its own does: about half an hour.
+    Off the charger the system voltage is the battery's: for a level, the voltage at which
+    the robot's body service reports that share of its capacity (measured: its estimate for
+    each voltage from 13.0 to 16.4 V), so the robot's own estimate follows the level, down to
+    the empty battery at which it switches itself off. A full battery lasts as long as the
+    robot says its own does: about half an hour. On the charger the system runs from the
+    adapter, whatever the battery holds, as the charger chip's data sheet describes.
     """
     CURVE = ((0.0, 13000), (0.008, 13200), (0.028, 13400), (0.077, 13600), (0.154, 13800),
              (0.231, 14000), (0.423, 14400), (0.808, 15600), (1.0, 16400))  # level, millivolts
-    FULL_ON_CHARGER = 16800  # millivolts
+    ADAPTER = 18000  # millivolts: a robot's system voltage on its charger
     CHARGE_CURRENT = 2000  # milliamperes, while filling
     RUN_DOWN = 30 * 60.0  # seconds from full to empty
     FILL = 90 * 60.0  # seconds from empty to full
@@ -135,8 +148,8 @@ class Battery:
 
     @property
     def millivolts(self):
-        if self.docked and not self.charging:
-            return self.FULL_ON_CHARGER
+        if self.docked:
+            return self.ADAPTER
         for (low, low_mv), (high, high_mv) in zip(self.CURVE, self.CURVE[1:]):
             if self.level <= high:
                 return round(low_mv + (high_mv - low_mv) * (self.level - low) / (high - low))
@@ -156,11 +169,13 @@ class Board:
         self.motor = Motor(ticks_per_rev)
         self.led = [0, 0, 0]
         self.touch = [False] * 6
+        self.pads = list(range(6))  # for each touch key, the head pad it is to the body service
+        self.facts = BOARDS[name]
         self.battery = Battery() if 'battery' in extras else None
         # Control settings a client may read back and change; this model does not use them.
-        # The two motor constants are the ones in the boards' firmware files.
-        self.config = dict(kp=0.0, ki=0.0, kd=0.0, kfv=0.0, kfa=0.0, iLimit=0.0, outLimit=0.0,
-                           kv=0.0000759, rMotor=7.0, ticksPerRev=ticks_per_rev, velFilter=0.0)
+        self.config = dict(kfv=0.0, kfa=0.0, outLimit=2.5, kv=0.0000759, rMotor=7.0,
+                           ticksPerRev=MOTOR_TICKS, velFilter=0.1,
+                           **{key: self.facts[key] for key in ('kp', 'ki', 'kd', 'iLimit')})
         self.periods = {}  # packet id -> seconds between reports
         self.due = {}
         self.last_step = self.started
@@ -185,7 +200,7 @@ class Board:
         except ValueError:
             return []
         if packet_id == P.GET_INFO:
-            return [self.reply(P.INFO, now, boardRev=1, fwVersion=b'robot-emulator emulated board',
+            return [self.reply(P.INFO, now, boardRev=self.facts['revision'], fwVersion=b'robot-emulator emulated board',
                                fwDate=b'2026-11-16', fwHash=b'0' * 40,
                                protocolVersion=b'robot-emulator', protocolHash=b'0' * 40)]
         if packet_id == P.GET_MOTOR_CFG:
@@ -240,22 +255,26 @@ class Board:
     def report(self, kind, now):
         if kind == P.MOTOR_STATE:
             motor = self.motor
-            velocity, absolute = int(round(motor.velocity)), int(motor.absolute)
+            # The position counted from power-on, and from the index mark. The reference is
+            # where the board's controller wants the motor, counted like the first; here the
+            # motor is always there.
+            velocity, counted = int(round(motor.velocity)), int(round(motor.angle - motor.start)) & 0xFFFFFFFF
             return self.reply(kind, now, commandMode=motor.mode, motorFlags=motor.flags,
-                              motorPos=int(round(motor.angle - motor.start)) & 0xFFFFFFFF,
-                              motorAbsPos=absolute, motorVel=velocity, motorRefPos=absolute,
-                              motorRefVel=velocity, indexCount=motor.index_count)
+                              motorPos=counted, motorAbsPos=int(motor.absolute), motorVel=velocity,
+                              motorRefPos=counted, motorRefVel=velocity, indexCount=motor.index_count)
         if kind == P.LED_STATE:
             return self.reply(kind, now, red=self.led[0], green=self.led[1], blue=self.led[2])
         if kind == P.TOUCH_STATE:
-            # A pad's count drops when it is touched.
+            # A pad's count drops when it is touched; by how much is this model's own choice.
             fields = {f'key{i}': int(touched) for i, touched in enumerate(self.touch)}
-            fields.update({f'count{i}': 150 if touched else 350 for i, touched in enumerate(self.touch)})
+            fields.update({f'count{i}': PAD_COUNTS[self.pads[i]] * (3 if touched else 7) // 7
+                           for i, touched in enumerate(self.touch)})
             return self.reply(kind, now, **fields)
         # Voltages in millivolts, temperatures in degrees Celsius; 999 is a sensor a board lacks.
         battery = self.battery
         return self.reply(P.MISC_STATE, now, vSys=battery.millivolts if battery else 0, vReg=3,
-                          tMotor=30, tBoard=30, tBattery=25 if battery and battery.present else 999,
+                          vHatch=self.facts.get('vHatch', 0), tMotor=self.facts['tMotor'],
+                          tBoard=self.facts['tBoard'], tBattery=25 if battery and battery.present else 999,
                           iOut=battery.CHARGE_CURRENT if battery and battery.charging else 0)
 
     def state(self):

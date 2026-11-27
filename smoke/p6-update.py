@@ -159,6 +159,8 @@ def run(machine, profile):
               f"bootcount {boot.read(profile).get('bootcount')}", flush=True)
     check('restarted, the robot runs from the partition on trial; restarted again with nothing '
           'having confirmed it, from the one before', seen == [trial, now], seen)
+    check('... and the bootloader\'s settings name that one again, as a robot\'s own commands leave them',
+          boot.read(profile).get('activeroot') == now[-1], boot.read(profile).get('activeroot'))
 
 
 if __name__ == '__main__':

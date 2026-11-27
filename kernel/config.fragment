@@ -92,6 +92,8 @@ enable 9P_FS
 enable INPUT_EVDEV
 enable INPUT_MISC
 enable INPUT_UINPUT
+# The robot's kernel has no /dev/input/mice or mouse<n>; its X server reads the event devices.
+disable INPUT_MOUSEDEV
 enable UHID
 # Sound: the robot has four cards, two of them the same loopback and dummy drivers. The
 # launcher names and orders them on the kernel command line.

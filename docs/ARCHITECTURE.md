@@ -77,10 +77,10 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Speaker | Sound card `TLV320DAC3100` | The same, reversed, with the robot's `arecord` | Played when the robot pauses | Works (P3): the robot's voice is intelligible |
 | Screen | The generic mode-setting interface, 1280×720 | `kernel/stubs/vhw-display.c`; the host reads the picture from guest memory (`bridge/screen.py`) | The real picture | Works (P2) |
 | GPU (OpenGL) | `libosmesa.so` next to the skill runtime | Mesa's software renderer, built by `gl/build.sh`, when no browser is showing the robot | The skill's WebGL calls are carried out in the browser (`web/gl.js`) | Works: the eye at 5 to 10 frames a second in the browser; one frame every few seconds in the robot alone |
-| Touchscreen, power button | `/dev/input/event1`, `event0` through uinput | Guest agent injects events, repeating a held finger as a panel does | Clicks on the picture; a button | Works: a touch starts the robot's first-contact |
+| Touch panel, its stylus input, power button | `/dev/input/event1`, `event2`, `event0` through uinput, with a robot's names, identifiers, keys, axes and ranges | Guest agent reports a finger as the panel does: in the portrait panel's own coordinates, about every 9 ms while it moves, not at all while it rests | Clicks and drags on the picture; a button | Works: the robot's own touch driver puts the pointer within a pixel and a half of the finger, and a skill's page is clicked there (`smoke/touch.py`) |
 | 2 cameras + GPU image pipeline | Nothing | None: perception runs without cameras | none | Set aside: the image pipeline is robot code that needs the graphics processor |
 | Wi-Fi | `eth0` on QEMU's user network | none | none | Works (P0) |
-| Bootloader, two root partitions | Direct kernel boot; the eMMC chip's boot areas `/dev/mmcblk0boot0` and `boot1` as virtio disks | The launcher does the bootloader's part at each start (`robotemu/boot.py`): it reads the settings the robot keeps in the second boot area, counts the start of an OS on trial, and starts from the root partition they name. When the robot restarts itself, the bridge has the launcher start it again | none | Works (P6): the robot's own updater installs on the other root partition and the robot restarts into it (`smoke/p6-update.py`) |
+| Bootloader, two root partitions | Direct kernel boot; the eMMC chip's boot areas `/dev/mmcblk0boot0` and `boot1` as virtio disks | The launcher does the bootloader's part at each start (`robotemu/boot.py`): it reads the settings the robot keeps in the second boot area, counts the start as a robot's bootloader does, switches to the other root partition when an OS on trial has passed its limit, saves the settings, and starts from the root partition they name. When the robot restarts itself, the bridge has the launcher start it again | none | Works (P6): the robot's own updater installs on the other root partition and the robot restarts into it (`smoke/p6-update.py`) |
 | Cloud | Its usual host names, over TLS | None in this repository. When a profile maps the names to servers of yours, a gateway in the bridge (`bridge/cloud.py`) carries the connections there | none | Works: the robot's services reach a local Phoenix and the main skill shows the eye |
 
 ## The pieces we own
@@ -123,8 +123,8 @@ Lines over a virtio serial port (`agent.sock` on the host side), spoken by `vhw/
 | to the robot | `pipe ID COMMAND` | The same, with an input the host can write to |
 | to the robot | `feed ID HEX` | Input for command ID, hex-encoded |
 | to the robot | `shut ID` | End of input for command ID |
-| to the robot | `touch X Y` | A finger touches the screen at this point, or moves there |
-| to the robot | `release` | The finger lifts |
+| to the robot | `touch X Y` | A finger touches the screen at this point, or moves there; the agent has it travel there in the panel's reports |
+| to the robot | `release` | The finger lifts, once it has arrived |
 | to the robot | `power 1` / `power 0` | The power key goes down / up |
 | from the robot | `out ID HEX` | Output of command ID, hex-encoded |
 | from the robot | `end ID STATUS` | Command ID finished with this exit status |
@@ -152,8 +152,8 @@ that merely resolves to this machine, gets 403.
 | `GET /screen` | JSON: its size, the share of it that is lit, a checksum that changes when the picture does |
 | `GET /screen/pixel?x=&y=` | JSON: the colour of one point |
 | `GET /screen/rate?seconds=N` | JSON: how often the picture changes, measured over N seconds |
-| `POST /touch?x=&y=` | A finger touches the screen at that pixel, or moves there |
-| `POST /release` | The finger lifts |
+| `POST /touch?x=&y=` | A finger touches the screen at that pixel (of 1280 × 720), or moves there from where it was, in the time since it was last told where to be (at most a tenth of a second) |
+| `POST /release` | The finger lifts, once it has arrived |
 | `POST /power?down=1` | The power key goes down (1) or up (0) |
 | `POST /pad?index=N&down=1` | One of the six touch pads on the head (0 to 5, the body service's numbering) is touched (1) or let go (0) |
 | `POST /tilt?roll=&pitch=&yaw=&seconds=` | The whole robot is tipped or turned: the angles of its base in degrees (roll about the axis pointing forward, pitch about the one pointing left, yaw about the one pointing up; those left out stay as they are), reached at a steady pace over `seconds` of the robot's time (0.5 when left out) |
@@ -174,8 +174,11 @@ as well, so a client sends a whole utterance and the bridge feeds it.
 
 ## Disk
 
-A raw image with a GPT partition table, attached as a virtio disk that our kernel names
-`mmcblk0` like the robot's eMMC.
+A raw image of the size of the robot's eMMC chip (15,388,672 KiB) with a robot's GPT partition
+table, sector for sector: the first partition starts at sector 34 and the last ends where the
+table's copy begins. It is attached as a virtio disk that our kernel names `mmcblk0` like the
+robot's eMMC. (A disk built before 2026-11-27 has its partitions from 1 MiB on a 16 GiB disk and
+keeps working; `scripts/build-disk <profile> --force` makes a new one.)
 
 | Partition | Name | Mount | Notes |
 |---|---|---|---|

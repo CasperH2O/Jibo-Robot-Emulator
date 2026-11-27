@@ -8,7 +8,7 @@ which the robot starts its main skill itself, and checks that
 - the robot's X server runs on the virtual display, 1280 x 720;
 - the system manager starts the skill runtime (Electron) with the robot's main skill, and
   the skill draws on the screen;
-- touch events reach the X server;
+- a touch reaches the X server where it is made;
 - WebGL works in the skill runtime: a test page (smoke/webgl-test), started in the robot's own
   Electron, shows the expected colours on the robot's screen.
 It measures the WebGL frame rate and how busy the robot's processors are, and writes its
@@ -24,6 +24,7 @@ its start-up picture to the robot's face.
 """
 import base64
 import json
+import re
 import sys
 import time
 import urllib.request
@@ -134,20 +135,25 @@ def main():
     check('it runs with the software renderer', code == 0)
     numbers['robot_time_s'] = round(float(run('cut -d" " -f1 /proc/uptime')[1] or 0))
 
-    # A touch must reach the X server. (It arrives through the driver that treats the panel as
-    # a touch pad; the robot's absolute-position driver does not pass it on yet.)
+    # A touch must reach the X server, through the robot's own touch driver, where it is made
+    # (smoke/touch.py checks the panel and the driver in full).
     def pointer():
-        return run('DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority xinput query-state synaptics_dsx 2>&1 '
-                   '| grep valuator | head -2')[1].split()
+        """Where the touch driver last had the finger, in the screen's pixels: it keeps the
+        panel's own 720 by 1280 and the X server stretches that over the screen."""
+        out = run('DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority xinput query-state tslib 2>&1 | grep valuator | head -2')[1]
+        at = [float(value) for value in re.findall(r'=([\d.]+)', out)]
+        return [round(at[0] * 1280 / 720), round(at[1] * 720 / 1280)] if len(at) == 2 else at
 
-    before = pointer()
-    for x, y in ((300, 200), (700, 400), (1000, 600)):
+    seen = []
+    for x, y in ((300, 200), (1000, 600)):
         bridge(f'/touch?x={x}&y={y}', 'POST')
         time.sleep(0.3 * machine.timescale)
-    bridge('/release', 'POST')
-    time.sleep(machine.timescale)
-    after = pointer()
-    check('touch events reach the X server', before and after and before != after, f'{before} -> {after}')
+        bridge('/release', 'POST')
+        time.sleep(machine.timescale)
+        seen.append(pointer())
+    check('a touch reaches the X server through the robot\'s touch driver, where the finger is',
+          all(len(at) == 2 and abs(at[0] - x) <= 2 and abs(at[1] - y) <= 2
+              for at, (x, y) in zip(seen, ((300, 200), (1000, 600)))), seen)
 
     # WebGL: show the test page in the robot's own Electron and look at the robot's screen.
     test = Path(__file__).resolve().parent / 'webgl-test'

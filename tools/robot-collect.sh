@@ -7,7 +7,10 @@
 #
 #   ssh root@<robot> 'sh -s' < tools/robot-collect.sh > robot-facts.txt
 #
-# Works with the robot's BusyBox shell. Takes under a minute.
+# Works with the robot's BusyBox shell. Takes under a minute. Two things it can only see at the
+# right moment: run it while the robot moves its head (two readings of each axis a little apart
+# then give the neck's encoder ticks per turn), and once more on the charger after a while off
+# it (the charging current).
 
 section() { echo; echo "=== $1"; }
 show() { for f in "$@"; do [ -e "$f" ] && { echo "--- $f"; cat "$f" 2>&1; }; done; }
@@ -42,6 +45,12 @@ done
 
 section "input devices"
 cat /proc/bus/input/devices
+ls -l /etc/pointercal 2>&1
+for device in /dev/input/event1 /dev/input/event2; do   # what each can report, and its ranges
+    echo "--- evtest $device"
+    evtest "$device" 2>&1 & reader=$!
+    sleep 1; kill "$reader" 2>/dev/null; wait "$reader" 2>/dev/null
+done
 
 section "device nodes"
 ls -l /dev/ttyTHS* /dev/ttyS* /dev/spidev* /dev/i2c-* /dev/watchdog* /dev/video* /dev/fb* \
@@ -88,10 +97,13 @@ node -e '
 var WS = require("ws"), paths = ["axis_state", "power", "misc", "imu", "touch", "led_state"], left = paths.length;
 function done() { if (!--left) process.exit(0); }
 paths.forEach(function (path) {
-    var socket = new WS("ws://127.0.0.1:8282/" + path), seen = 0;
+    var socket = new WS("ws://127.0.0.1:8282/" + path), seen = 0, started = Date.now(), finished = false;
     socket.on("message", function (message) {
-        if (++seen !== 2) return;
-        console.log("--- /" + path); console.log(String(message)); socket.close(); done();
+        // The second message of each; of the axes also one from half a second later.
+        var last = path !== "axis_state" || (seen >= 2 && Date.now() - started > 500);
+        if (finished || (++seen !== 2 && !(last && seen > 2))) return;
+        console.log("--- /" + path); console.log(String(message));
+        if (last) { finished = true; socket.close(); done(); }
     });
     socket.on("error", function (error) { console.log("--- /" + path + " " + error.message); done(); });
 });
@@ -108,6 +120,8 @@ fw_printenv 2>&1 | grep -v -i -E '^(serial|board|eth[0-9]*addr|.*mac|.*uuid|.*gu
 section "display"
 grep -E "driver|Driver|Virtual screen|Mode|Rotat|\(EE\)" /var/log/Xorg.0.log 2>&1 | head -40
 DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority xdpyinfo 2>&1 | grep -E "dimensions|resolution|depth of root"
+DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority xrandr -q 2>&1 | head -8
+DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority xinput list 2>&1
 
 section "per-robot state (names only)"
 ls -la /var/jibo 2>&1 | awk '{print $1, $3, $4, $5, $NF}'

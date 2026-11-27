@@ -34,9 +34,12 @@
 #include <unistd.h>
 
 #define NEWROOT "/newroot"
-/* The touch screen's coordinate space. */
-#define TOUCH_WIDTH 1280
-#define TOUCH_HEIGHT 720
+/* The screen as the robot's software sees it, and the touch panel's own coordinates: the panel
+ * is a portrait one. */
+#define SCREEN_WIDTH 1280
+#define SCREEN_HEIGHT 720
+#define PANEL_WIDTH 720
+#define PANEL_HEIGHT 1280
 /* At most this many configuration overrides, and as many added files. */
 #define OVERRIDES 32
 #define SEEDS 8
@@ -158,11 +161,12 @@ static void put(const char *path, const char *text)
 }
 
 /* ---- input devices -----------------------------------------------------------------------
- * The robot has two: its power key (event0) and its touch screen (event1). The guest agent
- * creates them through uinput, in that order and before anything else can take the numbers,
- * with the names and event types of the real ones.
+ * The robot has three: its power key (event0), its touch panel (event1) and the panel's stylus
+ * input (event2), which reports nothing without a stylus. The guest agent creates them through
+ * uinput, in that order and before anything else can take the numbers, with the names,
+ * identifiers, event types and ranges of the real ones.
  */
-static int power_key = -1, touch_screen = -1;
+static int power_key = -1, touch_screen = -1, stylus = -1;
 
 static void input_event_write(int fd, int type, int code, int value)
 {
@@ -176,8 +180,10 @@ static void input_event_write(int fd, int type, int code, int value)
 		say("input: %s", strerror(errno));
 }
 
-static int input_create(const char *name, const int *keys, const int *axes, const int *ranges,
-			int direct)
+/* `keys` and `axes` end in -1; `ranges` has the largest value of each axis. A device with
+ * axes is one whose surface is the screen. */
+static int input_create(const char *name, const char *phys, int product, int version,
+			const int *keys, const int *axes, const int *ranges)
 {
 	struct uinput_user_dev device;
 	int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK), i;
@@ -188,6 +194,8 @@ static int input_create(const char *name, const int *keys, const int *axes, cons
 	}
 	memset(&device, 0, sizeof device);
 	snprintf(device.name, sizeof device.name, "%s", name);
+	device.id.product = product;
+	device.id.version = version;
 	ioctl(fd, UI_SET_EVBIT, EV_SYN);
 	ioctl(fd, UI_SET_EVBIT, EV_KEY);
 	for (i = 0; keys[i] >= 0; i++)
@@ -198,9 +206,10 @@ static int input_create(const char *name, const int *keys, const int *axes, cons
 			ioctl(fd, UI_SET_ABSBIT, axes[i]);
 			device.absmax[axes[i]] = ranges[i];
 		}
-	}
-	if (direct)
 		ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT);
+	}
+	if (phys)
+		ioctl(fd, UI_SET_PHYS, phys);
 	if (write(fd, &device, sizeof device) != sizeof device || ioctl(fd, UI_DEV_CREATE) < 0) {
 		say("input %s: %s", name, strerror(errno));
 		close(fd);
@@ -212,35 +221,30 @@ static int input_create(const char *name, const int *keys, const int *axes, cons
 static void input_create_all(void)
 {
 	static const int power_keys[] = { KEY_POWER, -1 };
+	/* The panel names the two single-touch axes and never reports on them. */
 	static const int touch_keys[] = { BTN_TOUCH, BTN_TOOL_FINGER, KEY_WAKEUP, -1 };
 	static const int touch_axes[] = { ABS_X, ABS_Y, ABS_MT_SLOT, ABS_MT_TOUCH_MAJOR,
 					  ABS_MT_TOUCH_MINOR, ABS_MT_POSITION_X, ABS_MT_POSITION_Y,
 					  ABS_MT_TRACKING_ID, -1 };
-	static const int touch_ranges[] = { TOUCH_WIDTH - 1, TOUCH_HEIGHT - 1, 9, 255, 255,
-					    TOUCH_WIDTH - 1, TOUCH_HEIGHT - 1, 65535 };
+	static const int touch_ranges[] = { PANEL_WIDTH - 1, PANEL_HEIGHT - 1, 9, 255, 255,
+					    PANEL_WIDTH - 1, PANEL_HEIGHT - 1, 65535 };
+	static const int stylus_keys[] = { BTN_TOUCH, BTN_TOOL_PEN, BTN_TOOL_RUBBER, -1 };
+	static const int stylus_axes[] = { ABS_X, ABS_Y, -1 };
 
-	power_key = input_create("as3722-input", power_keys, NULL, NULL, 0);
-	touch_screen = input_create("synaptics_dsx", touch_keys, touch_axes, touch_ranges, 1);
+	power_key = input_create("as3722-input", NULL, 0, 0, power_keys, NULL, NULL);
+	touch_screen = input_create("synaptics_dsx", "synaptics_dsx/touch_input", 3, 0x2060,
+				    touch_keys, touch_axes, touch_ranges);
+	stylus = input_create("synaptics_dsx_stylus", "synaptics_dsx/stylus", 3, 0x2060,
+			      stylus_keys, stylus_axes, touch_ranges);
 }
 
-/* One finger: down or moved to (x, y), or lifted (x < 0).
- *
- * A capacitive panel reports a finger many times a second for as long as it is down, never at
- * exactly the same point twice. The robot's touch library is built for that: its filters pass
- * a touch on only once more samples follow it. So while the finger is down, input_held()
- * reports it again every TOUCH_PERIOD_MS, one pixel to and fro. (The kernel drops a report
- * that changes nothing.) */
-#define TOUCH_PERIOD_MS 12
-static int touch_x = -1, touch_y;
-
-static void input_touch(int x, int y)
+/* One finger: down at or moved to the panel's point (x, y), or lifted (x < 0), reported the
+ * way the panel does: a new contact with the two keys, then only what changed. (The kernel
+ * drops a report of a value that has not changed, as it does for the panel's driver.) */
+static void input_panel(int x, int y)
 {
 	static int touching, tracking;
 
-	touch_x = x;
-	touch_y = y;
-
-	input_event_write(touch_screen, EV_ABS, ABS_MT_SLOT, 0);
 	if (x < 0) {
 		if (!touching)
 			return;
@@ -248,41 +252,107 @@ static void input_touch(int x, int y)
 		input_event_write(touch_screen, EV_KEY, BTN_TOUCH, 0);
 		input_event_write(touch_screen, EV_KEY, BTN_TOOL_FINGER, 0);
 	} else {
-		if (!touching)
-			input_event_write(touch_screen, EV_ABS, ABS_MT_TRACKING_ID, tracking++ & 0x7fff);
-		input_event_write(touch_screen, EV_ABS, ABS_MT_POSITION_X, x);
-		input_event_write(touch_screen, EV_ABS, ABS_MT_POSITION_Y, y);
-		input_event_write(touch_screen, EV_ABS, ABS_MT_TOUCH_MAJOR, 10);
-		input_event_write(touch_screen, EV_ABS, ABS_X, x);
-		input_event_write(touch_screen, EV_ABS, ABS_Y, y);
 		if (!touching) {
+			input_event_write(touch_screen, EV_ABS, ABS_MT_TRACKING_ID, tracking++ & 0xffff);
 			input_event_write(touch_screen, EV_KEY, BTN_TOUCH, 1);
 			input_event_write(touch_screen, EV_KEY, BTN_TOOL_FINGER, 1);
 		}
+		input_event_write(touch_screen, EV_ABS, ABS_MT_POSITION_X, x);
+		input_event_write(touch_screen, EV_ABS, ABS_MT_POSITION_Y, y);
+		input_event_write(touch_screen, EV_ABS, ABS_MT_TOUCH_MAJOR, 4);
+		input_event_write(touch_screen, EV_ABS, ABS_MT_TOUCH_MINOR, 3);
 	}
 	touching = x >= 0;
 	input_event_write(touch_screen, EV_SYN, SYN_REPORT, 0);
 }
 
-/* The next report of a finger that is still down, when it is due. */
-static void input_held(void)
+/* A finger on the screen, as the host moves it: down at or moved to the screen's point (x, y),
+ * or lifted.
+ *
+ * The robot's X server would turn a real panel's picture on its side and its touch driver
+ * follows that; here the picture is upright, so the driver only stretches the panel's
+ * coordinates over the screen, and the finger is put where that leads to the point meant.
+ *
+ * A panel reports a moving finger every TOUCH_PERIOD_MS, a little further each time, and a
+ * finger that rests not at all. The robot's touch library counts on it: a report far from
+ * the one before it, with nothing near it after, is thrown away as noise. So a finger told to
+ * be somewhere else travels there in as many reports as fit in the time since it was last
+ * told (at most TOUCH_GLIDE_MS), and is lifted only when it has arrived. */
+#define TOUCH_PERIOD_MS 9
+#define TOUCH_GLIDE_MS 100
+static struct {
+	int down;		/* a finger is on the panel */
+	int steps;		/* reports still to make on the way to (to_x, to_y) */
+	int lift;		/* lift the finger on arrival */
+	double x, y, to_x, to_y;	/* panel coordinates */
+	struct timespec told, reported;
+} finger;
+
+static long ms_since(const struct timespec *then)
 {
-	static struct timespec last;
-	static int wobble;
 	struct timespec now;
-	int x;
 
 	clock_gettime(CLOCK_MONOTONIC, &now);
-	if (touch_x < 0 || (now.tv_sec - last.tv_sec) * 1000 + (now.tv_nsec - last.tv_nsec) / 1000000 <
-			   TOUCH_PERIOD_MS)
+	return (now.tv_sec - then->tv_sec) * 1000 + (now.tv_nsec - then->tv_nsec) / 1000000;
+}
+
+static void input_screen(int x, int y)
+{
+	long since = ms_since(&finger.told);
+
+	if (finger.down && finger.lift) {	/* down again before it was up: end that touch first */
+		input_panel((int)finger.to_x, (int)finger.to_y);
+		input_panel(-1, -1);
+		finger.down = 0;
+	}
+	x = x < 0 ? 0 : x >= SCREEN_WIDTH ? SCREEN_WIDTH - 1 : x;
+	y = y < 0 ? 0 : y >= SCREEN_HEIGHT ? SCREEN_HEIGHT - 1 : y;
+	finger.to_x = (x + 0.5) * PANEL_WIDTH / SCREEN_WIDTH;
+	finger.to_y = (y + 0.5) * PANEL_HEIGHT / SCREEN_HEIGHT;
+	finger.lift = 0;
+	clock_gettime(CLOCK_MONOTONIC, &finger.told);
+	if (!finger.down) {
+		finger.down = 1;
+		finger.steps = 0;
+		finger.x = finger.to_x;
+		finger.y = finger.to_y;
+		finger.reported = finger.told;
+		input_panel((int)finger.x, (int)finger.y);
 		return;
-	last = now;
-	x = touch_x + (wobble ^= 1);
-	if (x >= TOUCH_WIDTH)
-		x = touch_x - 1;
-	input_event_write(touch_screen, EV_ABS, ABS_MT_POSITION_X, x);
-	input_event_write(touch_screen, EV_ABS, ABS_X, x);
-	input_event_write(touch_screen, EV_SYN, SYN_REPORT, 0);
+	}
+	if (since > TOUCH_GLIDE_MS)
+		since = TOUCH_GLIDE_MS;
+	finger.steps = since < TOUCH_PERIOD_MS ? 1 : since / TOUCH_PERIOD_MS;
+}
+
+static void input_lift(void)
+{
+	if (finger.down && finger.steps) {
+		finger.lift = 1;
+	} else if (finger.down) {
+		finger.down = 0;
+		input_panel(-1, -1);
+	}
+}
+
+/* How long the agent may wait before input_travel() has a report to make, in ms. */
+static int input_due(void)
+{
+	return finger.down && finger.steps ? TOUCH_PERIOD_MS : 1000;
+}
+
+/* The next report of a finger on its way, when it is due. */
+static void input_travel(void)
+{
+	if (!finger.down || !finger.steps || ms_since(&finger.reported) < TOUCH_PERIOD_MS)
+		return;
+	clock_gettime(CLOCK_MONOTONIC, &finger.reported);
+	finger.x += (finger.to_x - finger.x) / finger.steps;
+	finger.y += (finger.to_y - finger.y) / finger.steps;
+	finger.steps--;
+	input_panel((int)finger.x, (int)finger.y);
+	if (!finger.steps && finger.lift)
+		input_lift();
 }
 
 /* ---- the guest agent ---------------------------------------------------------------------
@@ -482,7 +552,7 @@ static void agent_line(int port, char *line)
 	int x, y;
 
 	if (!strcmp(line, "release")) {
-		input_touch(-1, -1);
+		input_lift();
 		return;
 	}
 	if (!rest)
@@ -497,7 +567,7 @@ static void agent_line(int port, char *line)
 	} else if (!strcmp(line, "gyro")) {
 		put("/sys/devices/platform/vhw-board/imu_gyro", rest);
 	} else if (!strcmp(line, "touch") && sscanf(rest, "%d %d", &x, &y) == 2) {
-		input_touch(x < 0 ? 0 : x, y < 0 ? 0 : y);
+		input_screen(x, y);
 	} else if (!strcmp(line, "power")) {
 		input_event_write(power_key, EV_KEY, KEY_POWER, atoi(rest) != 0);
 		input_event_write(power_key, EV_SYN, SYN_REPORT, 0);
@@ -550,10 +620,10 @@ static void serve_agent(void)
 				fds[count].fd = jobs[i].out;
 				fds[count++].events = POLLIN;
 			}
-			i = poll(fds, count, touch_x < 0 ? 1000 : TOUCH_PERIOD_MS);
+			i = poll(fds, count, input_due());
 			if (i < 0 && errno != EINTR)
 				break;
-			input_held();
+			input_travel();
 			for (i = 1; i < count; i++)
 				if (fds[i].revents)
 					agent_job_output(port, polled[i - 1]);
