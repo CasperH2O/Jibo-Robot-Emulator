@@ -59,6 +59,10 @@ where it is put,
 `smoke/fp-equal.py` that our QEMU's shorter floating-point arithmetic changes no result;
 `smoke/cloud-gateway.py`, `smoke/gl-state.py` and `smoke/bootloader.py` need no robot.
 
+The robot can also have a 3D body: jibo-web-sim, opened with `?backend=robot-vm` (its branch
+`feat/robot-vm-backend`), follows the virtual robot's joints and light ring, shows its screen
+on the 3D face and passes touches on the face back to it.
+
 Things to know:
 
 - **The robot runs in real time in the Phoenix profile, if you built our QEMU** (`qemu/build.sh`):

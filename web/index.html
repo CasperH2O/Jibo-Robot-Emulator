@@ -58,6 +58,14 @@
   .pads button { min-width: 2.6em; }
   .pads button.down { background: var(--accent); color: var(--panel); }
   h3 { font-size: 13px; color: var(--quiet); margin: 12px 0 6px; font-weight: 600; }
+  /* ?view=screen: nothing but the screen, filling the window, for a page that shows the robot
+     its own way and puts this one in a frame where the robot's screen is. */
+  body.screen-only { background: #000; overflow: hidden; }
+  body.screen-only header, body.screen-only .stack, body.screen-only h2, body.screen-only .ring,
+  body.screen-only .note, body.screen-only #screen-off { display: none; }
+  body.screen-only main { display: block; max-width: none; padding: 0; }
+  body.screen-only section { border: 0; border-radius: 0; padding: 0; background: #000; }
+  body.screen-only #screen-wrap { border-radius: 0; width: 100vw; height: 100vh; aspect-ratio: auto; background: #000; }
 </style>
 </head>
 <body>
@@ -137,6 +145,10 @@
 <script src="/gl.js"></script>
 <script>
 'use strict';
+// ?view=screen shows the screen alone; with &sound=1 it also plays the robot's voice, where
+// the browser lets a page do so unasked (a frame its embedding page allows to).
+const VIEW = new URLSearchParams(location.search);
+document.body.classList.toggle('screen-only', VIEW.get('view') === 'screen');
 const AXES = [['neck', 'Head'], ['torso', 'Torso'], ['pelvis', 'Base']];
 const $ = id => document.getElementById(id);
 
@@ -410,6 +422,7 @@ $('sound').addEventListener('click', () => {
   $('sound').textContent = 'Sound is on';
   $('talk').disabled = false;
 });
+if (VIEW.get('sound') === '1') $('sound').click();
 $('talk').addEventListener('pointerdown', startTalking);
 for (const kind of ['pointerup', 'pointerleave', 'pointercancel']) $('talk').addEventListener(kind, stopTalking);
 

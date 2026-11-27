@@ -146,7 +146,7 @@ that merely resolves to this machine, gets 403.
 
 | Request | Answer |
 |---|---|
-| `GET /` | The built-in page (`web/index.html`): screen, light ring, joint angles, touch, power button, sound |
+| `GET /` | The built-in page (`web/index.html`): screen, light ring, joint angles, touch, power button, sound. `GET /?view=screen` is the same page with nothing but the screen, filling the window, for a client that shows the robot its own way and puts the screen in a frame (`&sound=1` also asks it to play the robot's voice) |
 | `GET /state` | JSON: `cloud` (the gateway's routes and counters, `streams` being the robot's speech-hub and notification connections; or null), `gl` (where the skill's WebGL is drawn: browsers connected, pages with the script, batches passed), `joints` (neck, torso, pelvis angles in radians, as the robot's body service reports them), `boards` (per board: position in turns, velocity, mode, flags, `led` as red, green, blue from 0 to 1, packet counts; the pelvis board also `battery`: `docked`, `level` from 0 to 1, `present`, `volts`), `pads` (the six head pads, touched or not), `base` (where the whole robot is: `roll`, `pitch`, `yaw` in degrees, and the `push` on it in g), `screen` size, `agent`, `timescale` |
 | `GET /screen.png` | The robot's screen now, 1280 × 720 |
 | `GET /screen` | JSON: its size, the share of it that is lit, a checksum that changes when the picture does |
