@@ -24,6 +24,8 @@ import urllib.parse
 from . import gl_state, ws
 
 DEVTOOLS_PORT = 9222
+ON_LOAD_FROM = (1, 4)  # the Electron version of the oldest skill runtime known to take a script for every page
+EVENT_REPLIES = 99  # the id of requests whose replies nobody waits for
 SHIM = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'web', 'gl-robot.js')
 MAX_WAITING = 96 << 20  # bytes a slow browser may have waiting before it is dropped
 
@@ -173,35 +175,63 @@ class Forwarder:
             writer.close()
 
     # -- putting the recording script into the skill's pages -------------------------------
-    async def _targets(self):
-        """The pages of the skill runtime, from its debugging port."""
+    async def _ask(self, path):
+        """What the skill runtime's debugging port answers to a GET, as JSON."""
         stream = GuestStream(self.agent, DEVTOOLS_PORT)
         try:
-            stream.write(f'GET /json HTTP/1.1\r\nHost: 127.0.0.1:{DEVTOOLS_PORT}\r\n\r\n'.encode())
+            stream.write(f'GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{DEVTOOLS_PORT}\r\n\r\n'.encode())
             head = (await stream.read_until(b'\r\n\r\n')).decode('latin-1').lower()
             length = int(head.split('content-length:')[1].split('\r\n')[0])
             return json.loads(await stream.read_exactly(length))
         finally:
             stream.close()
 
-    async def _hold(self, target):
-        """Keep the script registered for one page for as long as the page lives."""
+    async def _targets(self):
+        """The pages of the skill runtime, from its debugging port."""
+        return await self._ask('/json')
+
+    async def _on_load(self):
+        """Whether this skill runtime can be given a script to run in every page it loads.
+
+        The runtime of a robot's later OS (Electron 1.4) can. In an early one (1.0) any script
+        run in a window before its first page has arrived makes the runtime set up that page's
+        own scripting too early, for an empty page, and the skill in it never loads. There,
+        and in a runtime we do not know, the script is put into each page as it arrives."""
+        agent = (await self._ask('/json/version')).get('User-Agent', '')
+        try:
+            version = agent.split('Electron/')[1].split()[0].split('.')
+            return (int(version[0]), int(version[1])) >= ON_LOAD_FROM
+        except (ValueError, IndexError):
+            return False
+
+    async def _hold(self, target, on_load):
+        """Keep the script in one window's pages for as long as the window lives; `on_load`
+        says whether the runtime can be given it for every page (_on_load)."""
         stream = GuestStream(self.agent, DEVTOOLS_PORT)
         try:
             path = urllib.parse.urlparse(target['webSocketDebuggerUrl']).path
             stream.write(ws.request(f'127.0.0.1:{DEVTOOLS_PORT}', path))
             if b' 101 ' not in await stream.read_until(b'\r\n\r\n'):
                 return
-            requests = [('Page.enable', {}),
-                        # For every page this runtime loads from now on, before its own scripts.
-                        ('Page.addScriptToEvaluateOnLoad', {'scriptSource': self.shim}),
-                        # And for the page that is already there.
-                        ('Runtime.evaluate', {'expression': self.shim})]
-            for number, (method, parameters) in enumerate(requests, 1):
+            again = ('Runtime.evaluate', {'expression': self.shim})
+            if on_load:
+                requests = [('Page.enable', {}),
+                            # For every page this runtime loads from now on, before its own scripts.
+                            ('Page.addScriptToEvaluateOnLoad', {'scriptSource': self.shim}),
+                            # And for the page that is already there.
+                            again]
+            else:  # which page is there, if any? (asking runs nothing in it)
+                requests = [('Page.enable', {}), ('Page.getResourceTree', {})]
+
+            def send(number, method, parameters):
                 message = {'id': number, 'method': method, 'params': parameters}
                 stream.write(ws.frame(json.dumps(message).encode(), ws.TEXT, mask=True))
+            for number, (method, parameters) in enumerate(requests, 1):
+                send(number, method, parameters)
+            reloaded = False
             self.counts['pages'] += 1
-            self.log(f"gl: recording script in place for {target.get('url', '?')[:80]}")
+            self.log(f"gl: recording script {'for every page of' if on_load else 'page by page in'} "
+                     f"the window at {target.get('url', '?')[:80]}")
             waiting = {}
             self.pages[target['id']] = (stream, waiting)
             while True:
@@ -209,6 +239,25 @@ class Forwarder:
                 if opcode == ws.CLOSE:
                     break
                 reply = json.loads(payload)
+                if on_load and reply.get('id') == len(requests) and not reloaded:
+                    # The script was to be in the page before the page's own scripts. Told
+                    # to a window whose page is just starting, it can arrive after them, when
+                    # the skill has its WebGL context already and its calls go unseen. The
+                    # page is then loaded once more: this time the script is the first to run.
+                    if reply.get('result', {}).get('result', {}).get('value') == 'late':
+                        reloaded = True
+                        self.log(f"gl: the script came late to {target.get('url', '?')[:80]}; loading the page again")
+                        send(EVENT_REPLIES, 'Page.reload', {})
+                if not on_load:
+                    # A page has arrived in this window, now or before we came: the script
+                    # goes in, before the page's own scripts get to ask for a WebGL context.
+                    arrived = None
+                    if reply.get('method') == 'Page.frameNavigated' and not reply['params']['frame'].get('parentId'):
+                        arrived = reply['params']['frame'].get('url')
+                    elif reply.get('id') == len(requests) and 'result' in reply:
+                        arrived = reply['result']['frameTree']['frame'].get('url')
+                    if arrived and not arrived.startswith('about:'):
+                        send(EVENT_REPLIES, *again)
                 if reply.get('id') in waiting:
                     waiting.pop(reply['id']).set_result(reply)
                 elif reply.get('id') and 'error' in reply and reply['id'] <= len(requests):
@@ -240,17 +289,23 @@ class Forwarder:
 
     async def serve(self):
         """Watch for the skill runtime's pages and keep the script in each."""
+        on_load = None  # can the runtime that is running take a script for every page? (_on_load)
         while True:
-            await asyncio.sleep(3)
+            # A runtime that has just started is asked often: the script has to be in its
+            # window before the skill's page gets to ask for a WebGL context.
+            await asyncio.sleep(3 if self.sessions else 1)
             if not self.agent.writer:
                 continue
             try:
+                if on_load is None:  # which runtime it is, before it has a window to attach to
+                    on_load = await asyncio.wait_for(self._on_load(), 30)
                 targets = await asyncio.wait_for(self._targets(), 30)
             except (ConnectionError, ValueError, KeyError, IndexError, asyncio.TimeoutError,
                     asyncio.IncompleteReadError):
-                continue  # the skill runtime is not running (yet)
+                on_load = None  # the skill runtime is not running (yet); the next may be another
+                continue
             for target in targets:
                 # A page that someone else is debugging has no address to attach to: leave it.
                 if (target.get('type') in ('page', 'webview') and target.get('webSocketDebuggerUrl')
                         and target['id'] not in self.sessions):
-                    self.sessions[target['id']] = asyncio.ensure_future(self._hold(target))
+                    self.sessions[target['id']] = asyncio.ensure_future(self._hold(target, on_load))

@@ -95,6 +95,15 @@ enable INPUT_UINPUT
 # The robot's kernel has no /dev/input/mice or mouse<n>; its X server reads the event devices.
 disable INPUT_MOUSEDEV
 enable UHID
+# Wi-Fi: one simulated radio (the launcher asks for one on the kernel command line), so that
+# the robot has its wlan0 and its own wpa_supplicant has something to run on. Nothing is in
+# range of it.
+enable WIRELESS
+enable CFG80211
+enable CFG80211_WEXT
+enable MAC80211
+enable WLAN
+enable MAC80211_HWSIM
 # Sound: the robot has four cards, two of them the same loopback and dummy drivers. The
 # launcher names and orders them on the kernel command line.
 enable SOUND

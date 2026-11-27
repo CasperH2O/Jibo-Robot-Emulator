@@ -12,12 +12,12 @@
 // locations) get its answers, and when the browser leaves, drawing simply continues here.
 (function () {
   'use strict';
-  if (window.__robotemuGL) return;
+  if (window.__robotemuGL) return 'present';
   var BRIDGE = '%BRIDGE%';              // ws://<host as the robot sees it>:<port>/gl/robot
   var MAX_QUEUED = 48 << 20;            // bytes waiting to be sent before giving up on the bridge
   var MAX_PICTURES = 64;                // encoded pictures remembered, to send each only once per set-up
   var GL = window.WebGLRenderingContext;
-  if (!GL) return;
+  if (!GL) return 'no-webgl';
 
   var remote = false;                   // is a browser drawing for us?
   var socket = null;
@@ -357,4 +357,8 @@
   };
   setInterval(function () { flush(false); }, 100);   // for drawing done outside animation frames
   connect();
+  // For the bridge: did this get here before the page could have made a WebGL context?
+  // (A page that already has a canvas may have one that was never seen being made.)
+  if (location.protocol === 'about:') return 'blank';
+  return document.readyState !== 'loading' && document.querySelector('canvas') ? 'late' : 'early';
 })();

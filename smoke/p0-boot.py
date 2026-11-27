@@ -80,7 +80,10 @@ def main():
         expected['/'] = '/dev/mmcblk0p1'
     check('partitions mounted where the robot mounts them', mounts == expected, mounts)
     code, out = run('/usr/bin/jibo-getmode')
-    check('robot mode is the profile\'s', out.strip() == machine.profile['mode'], out.strip())
+    if 'mode' in machine.profile:
+        check('robot mode is the profile\'s', out.strip() == machine.profile['mode'], out.strip())
+    else:  # a clone of a robot keeps the mode that robot was in
+        check('the robot is in a mode of its own', code == 0 and out.strip() != '', out.strip())
     code, out = run('pgrep -x jibo-system-man >/dev/null && pgrep -x jibo-service-re >/dev/null')
     check('registry and system manager processes are running', code == 0)
     code, out = run('grep -c "Service .* launched with PID" /var/log/messages')
@@ -95,16 +98,25 @@ def main():
 
     # The launcher's stop waits for the end of start-up itself (a system manager that is still
     # starting services does not act on a shutdown); the time to every service is measured here.
+    # An earlier OS has other services: there, start-up counts as over when the skill
+    # runtime's own services are registered and no new one has appeared for a minute of the
+    # robot's time.
     deadline = time.monotonic() + STARTED_TIMEOUT * machine.timescale
-    names = set()
+    names, changed, settled = set(), time.monotonic(), False
     while time.monotonic() < deadline:
-        names = set(services.registry() or [])
-        if services.STARTED <= names:
-            times['all_services_s'] = round(time.monotonic() - started, 1)
+        now = set(services.registry() or [])
+        if now != names:
+            names, changed = now, time.monotonic()
+        settled = 'skills-service' in names and time.monotonic() - changed > 60 * machine.timescale
+        if services.STARTED <= names or settled:
+            times['all_services_s'] = round(changed - started, 1)
             break
         time.sleep(5)
     if services.STARTED <= names:
         print(f"info  every service registered after {times['all_services_s']} s; shutting down")
+    elif settled:
+        print(f"info  {len(names)} services registered after {times['all_services_s']} s, none since "
+              f"(an earlier OS: {', '.join(sorted(names))}); shutting down")
     else:
         print('info  not every service registered (missing: '
               + ', '.join(sorted(services.STARTED - names)) + '); shutting down anyway')

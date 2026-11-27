@@ -56,6 +56,8 @@ TIMESCALE = 4
 # vhw/init.c gives them the robot's card names.
 SOUND = ('snd-aloop.enable=1,1,1 snd-aloop.index=0,1,2 snd-aloop.controls=0,0,1 '
          'snd-dummy.index=3')
+# One simulated Wi-Fi radio: the robot's wlan0.
+WIFI = 'mac80211_hwsim.radios=1'
 
 
 class Emulator:
@@ -128,7 +130,7 @@ class Emulator:
                          f'-cmd:{sys.executable} {relay} {cloud.GATEWAY_PORT}')
         append = (f'console=ttyAMA0,115200 root=/dev/mmcblk0p{root} rw rootwait '
                   'vt.global_cursor_default=0 net.ifnames=0 vhw.shell=ttyAMA3 '
-                  f'vhw.agent=1 vhw.timescale={self.timescale} ' + SOUND)
+                  f'vhw.agent=1 vhw.timescale={self.timescale} {SOUND} {WIFI}')
 
         def port(name):
             return ['-chardev', f'socket,id={name},path={name}.sock,server=on,wait=off,'
@@ -281,6 +283,8 @@ class Emulator:
                 listed = json.load(reply)['services']
         except TimeoutError:
             return False
+        except urllib.error.HTTPError:
+            return True  # an older system manager has no such list: that it answers is all there is
         except urllib.error.URLError as error:
             return False if isinstance(error.reason, TimeoutError) else None
         except (OSError, ValueError, KeyError):

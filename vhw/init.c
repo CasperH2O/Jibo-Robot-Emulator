@@ -687,7 +687,8 @@ static int copy_file(const char *from, const char *to)
 }
 
 /* Additions: a file the robot does not have, in a directory it does (/additions/<n>, listed
- * in /additions/list). A directory on a read-only partition cannot take a new file, so the
+ * in /additions/list), put there as soon as the robot's own init has mounted the filesystem
+ * the directory is on. A directory on a read-only partition cannot take a new file, so the
  * directory is shadowed: an in-memory directory with each original entry mounted into it,
  * plus the new file, is mounted over the original. Paths and contents of the original
  * entries stay what they were. */
@@ -772,6 +773,7 @@ static void serve_overrides(void)
 	static char target[OVERRIDES][200], addition[OVERRIDES][200], seed[SEEDS][200];
 	char from[64], to[64];
 	int number[2 * OVERRIDES], count = 0, added = 0, seeds = 0, pending, tries, i;
+	char directory[200], *slash;
 	unsigned int mode[SEEDS];
 	FILE *list = fopen("/overrides/list", "r");
 
@@ -812,15 +814,24 @@ static void serve_overrides(void)
 	if ((!count && !added && !seeds) || fork() != 0)
 		return;
 	enter_robot_root();
-	for (i = 0; i < added; i++) {
-		snprintf(from, sizeof from, "/dev/.vhw/new%d", i);
-		if (add_file(from, addition[i], i) < 0)
-			say("addition %s: %s", addition[i], strerror(errno));
-		else
-			say("addition in place: %s", addition[i]);
-		unlink(from);
-	}
-	for (pending = count, tries = 0; (pending || seeds) && tries < 3000; tries++) {
+	for (pending = count + added, tries = 0; (pending || seeds) && tries < 3000; tries++) {
+		for (i = 0; i < added; i++) {
+			snprintf(directory, sizeof directory, "%s", addition[i]);
+			slash = strrchr(directory, '/');
+			if (!addition[i][0] || !slash)
+				continue;
+			*slash = '\0';
+			if (access(directory, F_OK) < 0)
+				continue;
+			snprintf(from, sizeof from, "/dev/.vhw/new%d", i);
+			if (add_file(from, addition[i], i) < 0)
+				say("addition %s: %s", addition[i], strerror(errno));
+			else
+				say("addition in place: %s", addition[i]);
+			unlink(from);
+			addition[i][0] = '\0';
+			pending--;
+		}
 		if (seeds && var_mounted()) {
 			for (i = 0; i < seeds; i++) {
 				snprintf(from, sizeof from, "/dev/.vhw/state%d", i);
@@ -844,6 +855,9 @@ static void serve_overrides(void)
 	for (i = 0; i < count; i++)
 		if (target[i][0])
 			say("override %s: the file never appeared", target[i]);
+	for (i = 0; i < added; i++)
+		if (addition[i][0])
+			say("addition %s: its directory never appeared", addition[i]);
 	if (seeds)
 		say("state: /var was never mounted");
 	_exit(0);

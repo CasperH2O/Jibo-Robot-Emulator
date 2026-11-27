@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Take a partition backup set of your own robot as a profile's image.
+
+    scripts/import-backup <profile> <backup set: a directory or a .zip>
+
+A backup set is what the community backup tools write: backup-set.json and one image per
+partition of the robot. Every image is checked against the size and SHA-256 the set gives for
+it and copied under data/images, which git ignores; the set itself is only read. Then
+scripts/build-disk <profile> builds a clone of the robot from it.
+"""
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from robotemu import disk, image  # noqa: E402
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument('profile')
+parser.add_argument('source')
+args = parser.parse_args()
+profile = image.load_profile(args.profile)
+print('Ready in', image.import_backup(profile, args.source, disk.partition_bytes()))

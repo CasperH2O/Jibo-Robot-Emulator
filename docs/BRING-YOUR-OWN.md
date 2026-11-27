@@ -8,12 +8,36 @@ profile obtains a robot image, or you supply one.
 | QEMU (the distribution's build, and the source of ours with the packages to build it), Linux 3.10.104 source, ARM cross compiler, zig, make, `perf`; Mesa and zlib sources and two Python build modules for the software OpenGL library | `scripts/setup` downloads them from their public homes. Every file is pinned by URL and SHA-256 in `setup/sources.lock.json`. | pins only |
 | A robot OS image, one of: | | |
 | · Phoenix OS full-flash image | `scripts/fetch-image phoenix` downloads it from the Phoenix service after you confirm. Pinned by SHA-256. | pins only |
-| · A partition backup set of your own robot | You supply it (planned: `scripts/import-backup`). | never |
+| · A partition backup set of your own robot | You supply it: `scripts/import-backup clone <the set, a directory or a .zip>` checks every partition image against the set's own sizes and checksums and copies it under `data/`. | never |
 | A cloud for the robot to talk to | You run or choose it. A profile holds only its address. | never |
 | Cloud account, robot identity, keys | Your own; a profile seeds them into the emulator's `/var`. | never |
 | Built disks, snapshots, logs | Generated under `data/`, which git ignores. | never |
 
 `scripts/setup --check` reports which inputs are present.
+
+## A clone of your own robot
+
+A backup set, as the community's backup tools write one, is a `backup-set.json` and one image
+per partition of the robot. The `clone` profile builds a virtual robot from it:
+
+```sh
+scripts/import-backup clone ~/backups/2026-01-01_00-00-00Z.zip
+scripts/build-disk clone
+scripts/emu clone start
+```
+
+- The clone **is** your robot as it was: its mode, name, serial number, and any keys for a
+  cloud. Do not let both be online as the same robot. `"strip_identity": true` in the profile
+  gives the clone a made-up identity and host name and removes the keys when the disk is built; `"mode"`
+  gives it a mode other than the robot's.
+- The backup holds no bootloader settings, so the clone starts from its first root partition.
+- Without a `"timescale"` the clone's clock runs four times slower than yours. An OS from 2018
+  on can run at 1, as the Phoenix profile does; an earlier one cannot
+  ([DEVIATIONS.md](DEVIATIONS.md), Time).
+- A robot that was never set up shows its first-time set-up and stays there: set-up needs a
+  camera, which the virtual robot lacks.
+- To keep several clones, copy `profiles/clone.json` under another name with that `"name"`
+  and image `"id"`.
 
 ## Giving the robot a cloud
 

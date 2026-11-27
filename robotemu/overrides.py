@@ -25,27 +25,45 @@ def _json(change):
 
 
 SOFTWARE_GL = SYSTEM / 'gl/libosmesa.so'  # built by gl/build.sh
-ELECTRON = '/usr/bin/electron/electron'
-# The skill runtime reads its arguments by position, so the extra switch goes at the end.
-ELECTRON_WRAPPER = f'#!/bin/sh\nexec {ELECTRON} "$@" --use-gl=osmesa\n'
+SYSTEM_MANAGER = ('services', '/etc/jibo-system-manager.json')
+WRAPPED = '-software-gl'  # the name of the skill runtime's wrapper, after the runtime's own
+
+
+def _wrapper(electron):
+    # The skill runtime reads its arguments by position, so the extra switch goes at the end.
+    return f'#!/bin/sh\nexec {electron} "$@" --use-gl=osmesa\n'
 
 
 @_json
 def _system_manager(config, _profile, timescale):
     patience = max(1, -(-REAL_TIME_PATIENCE // timescale))
-    for service in config['SystemManager']['service']['services']:
-        service['startup_timeout'] *= patience
+    manager = config['SystemManager']
+    services = manager['service']['services']
+    for service in services:
+        if 'startup_timeout' in service:
+            service['startup_timeout'] *= patience
+    # An older system manager has one time-out for every service's start instead.
+    if 'startup_event_timeout' in manager['service']:
+        manager['service']['startup_event_timeout'] *= patience
     # The skill runtime draws with the graphics processor. Without one it can use the software
-    # renderer that additions() puts next to it, when started through the wrapper there.
+    # renderer that additions() puts next to it, when started through the wrapper there. In
+    # an older OS the service that runs the skills is the same program, started the same way.
     if SOFTWARE_GL.exists():
-        config['SystemManager']['skill']['executable'] = ELECTRON + '-software-gl'
+        electron = manager['skill']['executable']
+        for entry in [manager['skill']] + services:
+            if entry.get('executable') == electron:
+                entry['executable'] = electron + WRAPPED
     return config
 
 
 @_json
 def _identity(config, _profile, _timescale):
     # The default face identifier runs on the robot's graphics processor, which an emulator lacks.
-    config['IdentityService']['engine']['identifier']['identifier_type'] = 'resnetfaceid'
+    # (An OS from before the identity service has no such setting.)
+    try:
+        config['IdentityService']['engine']['identifier']['identifier_type'] = 'resnetfaceid'
+    except KeyError:
+        return None
     return config
 
 
@@ -92,7 +110,7 @@ def _x_server(content, _profile, _timescale):
 # partition ('root' is the root partition the robot starts from), path inside it, path in the
 # running robot, change (returns None for "leave it")
 OVERRIDES = (
-    ('services', '/etc/jibo-system-manager.json', '/usr/local/etc/jibo-system-manager.json', _system_manager),
+    (*SYSTEM_MANAGER, '/usr/local/etc/jibo-system-manager.json', _system_manager),
     ('services', '/etc/jibo-identity-service.json', '/usr/local/etc/jibo-identity-service.json', _identity),
     ('services', '/etc/jibo-lps-service.json', '/usr/local/etc/jibo-lps-service.json', _perception),
     ('services', '/etc/jibo-audio-service.json', '/usr/local/etc/jibo-audio-service.json', _audio),
@@ -143,9 +161,11 @@ def seeds(profile, root='rootfsA'):
     return cloud.state(profile, lambda path: read_robot(profile, path, missing_ok=True, root=root))
 
 
-def additions(_profile):
-    """{path in the running robot: content} of files the robot does not have."""
+def additions(profile):
+    """{path in the running robot: content} of files the robot does not have: the software
+    renderer and the wrapper that starts the skill runtime with it, next to that runtime."""
     if not SOFTWARE_GL.exists():
         return {}
-    return {'/usr/bin/electron/libosmesa.so': SOFTWARE_GL.read_bytes(),
-            ELECTRON + '-software-gl': ELECTRON_WRAPPER.encode()}
+    electron = json.loads(read(profile, *SYSTEM_MANAGER))['SystemManager']['skill']['executable']
+    return {electron.rsplit('/', 1)[0] + '/libosmesa.so': SOFTWARE_GL.read_bytes(),
+            electron + WRAPPED: _wrapper(electron).encode()}

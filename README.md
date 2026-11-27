@@ -39,6 +39,10 @@ scripts/emu phoenix stop       # a clean shutdown; it waits for a robot that is 
 A robot that restarts itself (`reboot`, or its updater) comes back by itself, from the root
 partition its bootloader settings name.
 
+A robot of your own can be cloned from a partition backup set: `scripts/import-backup clone
+<the set>`, `scripts/build-disk clone`, `scripts/emu clone start`
+([docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md)).
+
 Once it is stopped, `scripts/emu phoenix snapshot fresh` keeps the disk as it is, and
 `scripts/emu phoenix restore fresh` puts it back later (`snapshots` lists them, `forget` deletes
 one): a snapshot taken right after `build-disk` is a factory reset in half a minute. On a

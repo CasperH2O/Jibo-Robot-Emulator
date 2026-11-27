@@ -1,8 +1,9 @@
 """Build a virtual robot's disk from an image directory.
 
-The disk has the robot's partition table, sector for sector. Each partition receives the bytes of its image,
-unchanged, except var: it is per-robot state, and the profile seeds it the way first-time
-setup would (see docs/DEVIATIONS.md).
+The disk has the robot's partition table, sector for sector. Each partition receives the bytes
+of its image, unchanged, except var: it is per-robot state. For a downloaded OS image the profile seeds it
+the way the factory and first-time setup would; a backup of a robot keeps the robot's own,
+unless the profile asks otherwise (see docs/DEVIATIONS.md).
 """
 import json
 import os
@@ -22,15 +23,21 @@ SECTOR = 512
 # other from the first sector a GPT leaves free up to the last.
 DISK_SECTORS = 30777344
 FIRST_SECTOR = 34
-# name, size in sectors, image role written into it.
+# name, size in sectors. Which image goes into each is the image kind's matter
+# (image.partition_images).
 PARTITIONS = (
-    ('rootfsA', 2048000, 'rootfs'),
-    ('rootfsB', 2048000, 'rootfs'),  # flashing writes the same root image to both slots
-    ('recovery', 102400, None),
-    ('services', 4096000, 'services'),
-    ('var', 1024000, 'var'),
-    ('skills', 21458877, 'skills'),
+    ('rootfsA', 2048000),
+    ('rootfsB', 2048000),
+    ('recovery', 102400),
+    ('services', 4096000),
+    ('var', 1024000),
+    ('skills', 21458877),
 )
+
+
+def partition_bytes():
+    """{partition name: its size in bytes}."""
+    return {name: sectors * SECTOR for name, sectors in PARTITIONS}
 TOOLS = '/usr/sbin:/sbin:/usr/bin:/bin'
 
 
@@ -61,23 +68,43 @@ def identity(profile):
 
 
 def _seed_var(original, profile, work):
-    """A copy of var.ext4 with the profile's robot state written into it."""
+    """The var image with the profile's robot state written into a copy of it; the image
+    itself when the profile sets none.
+
+    A downloaded OS image has no robot's state: it gets a mode and an identity. A backup of a
+    robot has that robot's, and keeps it. The profile may still give it a mode, and with
+    "strip_identity" the made-up identity and host name instead of the robot's own and no keys
+    for a cloud, so that the clone and the robot are never the same robot to anyone."""
+    backup = profile['image']['kind'] == 'backup-set'
+    strip = backup and profile.get('strip_identity')
+    files = {}  # path in var: text
+    if not backup or 'mode' in profile:
+        files['/jibo/mode.json'] = json.dumps({'mode': profile['mode']}) + '\n'
+    if not backup or strip:
+        files['/jibo/identity.json'] = json.dumps(identity(profile)) + '\n'
+    if strip:
+        files['/etc/hostname'] = identity(profile)['name'] + '\n'
+    if not files:
+        return original
     seeded = work / 'var.ext4'
     shutil.copyfile(original, seeded)
-    files = {'mode.json': {'mode': profile['mode']}, 'identity.json': identity(profile)}
-    commands = []
-    for name, content in files.items():
-        (work / name).write_text(json.dumps(content) + '\n')
-        commands += [f'rm /jibo/{name}', f'write {work / name} /jibo/{name}',
-                     f'set_inode_field /jibo/{name} uid 0', f'set_inode_field /jibo/{name} gid 0',
-                     f'set_inode_field /jibo/{name} mode 0100644']
+    commands = ['rm /jibo/credentials.json'] if strip else []
+    for number, (path, text) in enumerate(files.items()):
+        (work / f'seed{number}').write_text(text)
+        commands += [f'rm {path}', f"write {work / f'seed{number}'} {path}",
+                     f'set_inode_field {path} uid 0', f'set_inode_field {path} gid 0',
+                     f'set_inode_field {path} mode 0100644']
     (work / 'commands').write_text('\n'.join(commands) + '\n')
     result = _run('debugfs', '-w', '-f', str(work / 'commands'), str(seeded),
                   capture_output=True, text=True)
-    for name, content in files.items():
-        check = _run('debugfs', '-R', f'cat /jibo/{name}', str(seeded), capture_output=True, text=True)
-        if json.loads(check.stdout or 'null') != content:
-            raise SystemExit(f'Seeding {name} into var failed: ' + result.stderr[-500:])
+
+    def now(path):
+        return _run('debugfs', '-R', f'cat {path}', str(seeded), capture_output=True, text=True).stdout
+    for path, text in files.items():
+        if now(path) != text:
+            raise SystemExit(f'Seeding {path} into var failed: ' + result.stderr[-500:])
+    if strip and now('/jibo/credentials.json'):
+        raise SystemExit('Removing the robot\'s keys from var failed: ' + result.stderr[-500:])
     return seeded
 
 
@@ -94,7 +121,7 @@ def body_model(profile):
     path = vm_dir(profile) / 'body.json'
     if path.exists() and 'pads' in json.loads(path.read_text()):
         return path
-    services = image.image_dir(profile) / 'services.ext4'
+    services = image.partition_images(profile)['services']
 
     def read(name):
         result = _run('debugfs', '-R', f'cat /etc/{name}', str(services), capture_output=True, text=True)
@@ -112,9 +139,8 @@ def body_model(profile):
 
 
 def build(profile, force=False):
-    images = image.image_dir(profile)
     if not image.ready(profile):
-        raise SystemExit(f"No image yet: run scripts/fetch-image {profile['name']}")
+        raise SystemExit('No image yet: run ' + image.how_to_get(profile))
     target = vm_dir(profile)
     disk_path = target / 'disk.img'
     if disk_path.exists() and not force:
@@ -127,24 +153,24 @@ def build(profile, force=False):
         disk.truncate(DISK_SECTORS * SECTOR)
     layout, start = [], FIRST_SECTOR
     table = ['--clear', '--set-alignment=1']  # a robot's partitions are not aligned to anything
-    for number, (name, sectors, role) in enumerate(PARTITIONS, 1):
+    sources = image.partition_images(profile)
+    for number, (name, sectors) in enumerate(PARTITIONS, 1):
         table += ['--new', f'{number}:{start}:{start + sectors - 1}', '--change-name', f'{number}:{name}']
         layout.append({'number': number, 'name': name, 'start': start * SECTOR, 'size': sectors * SECTOR,
-                       'image': role})
+                       'image': sources[name].name if sources[name] else None})
         start += sectors
     _run('sgdisk', *table, str(partial), capture_output=True)
     with tempfile.TemporaryDirectory(dir=target) as work, partial.open('r+b') as disk:
-        sources = {role: images / f'{role}.ext4' for role in image.ROLES}
         sources['var'] = _seed_var(sources['var'], profile, Path(work))
         for part in layout:
-            if part['image']:
-                _copy_sparse(sources[part['image']], disk, part['start'], part['size'])
+            if sources[part['name']]:
+                _copy_sparse(sources[part['name']], disk, part['start'], part['size'])
     partial.replace(disk_path)
     for area in BOOT_AREAS:  # a factory-fresh robot has no bootloader settings of its own yet
         (target / f'{area}.img').unlink(missing_ok=True)
     (target / 'body.json').unlink(missing_ok=True)  # derived from the image; made again at start
     (target / 'disk.json').write_text(json.dumps({
-        'profile': profile['name'], 'image': profile['image']['id'], 'mode': profile['mode'],
+        'profile': profile['name'], 'image': profile['image']['id'], 'mode': profile.get('mode'),
         'partitions': layout}, indent=2) + '\n')
     return disk_path
 
