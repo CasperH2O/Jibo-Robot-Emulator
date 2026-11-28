@@ -50,9 +50,8 @@ scripts/emu clone start
   the copy three times; about half an hour at time scale 2. Take a snapshot first
   (`scripts/emu be snapshot factory`): an update that fails cannot be tried again in a
   virtual robot. Afterwards the copy runs the BE software in mode
-  `normal`. It speaks, moves and hears its wake word; it does not yet hear what is said to
-  it after that, on any image, so BE's first meeting
-  with its owner stops at its first question.
+  `normal`. It speaks, moves and hears its wake word; what is said to it after that goes to
+  the 5x1 cloud, which so far answers that it heard no speech, so BE's first meeting with its owner stops at its first question.
 - For the upgraded copy, as for the Phoenix image, `"audio": {"speech_enhancement": false}`
   and a `"timescale"` of 2 for mode `normal` are the settings to start from
   ([DEVIATIONS.md](DEVIATIONS.md), Configuration).
