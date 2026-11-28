@@ -19,7 +19,10 @@ SPEAKER_RATE, SPEAKER_CHANNELS = 48000, 2
 MIC_RATE, MIC_CHANNELS, MICROPHONES = 16000, 8, 6
 FRAME = 2 * SPEAKER_CHANNELS  # bytes in one speaker frame
 SPEAKER_KEEP = 120 * SPEAKER_RATE * FRAME  # bytes: the last two minutes
-RECORD = f'arecord -q -D hw:TLV320DAC3100,1 -t raw -f S16_LE -r {SPEAKER_RATE} -c {SPEAKER_CHANNELS}'
+# Its messages are kept out of its output (the agent sends both): one "overrun!!!" line among
+# the samples would leave every sample after it a byte out of step.
+RECORD = (f'arecord -q -D hw:TLV320DAC3100,1 -t raw -f S16_LE -r {SPEAKER_RATE} -c {SPEAKER_CHANNELS} '
+          '2>/dev/null')
 PLAY = f'aplay -q -D hw:ADC,1 -t raw -f S16_LE -r {MIC_RATE} -c {MIC_CHANNELS}'
 
 

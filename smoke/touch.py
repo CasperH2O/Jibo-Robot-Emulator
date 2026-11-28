@@ -153,13 +153,14 @@ def main():
     check('the panel never reports on its single-touch axes, as a robot\'s does not',
           not any(code in frame for _, frame in reports for code in ('ABS_X', 'ABS_Y')))
 
-    # A drag across the screen, the way the built-in page sends one: a point every 50 ms.
+    # A drag across the screen, the way the built-in page sends one: a point every 50 ms (of the
+    # robot's time, so that the finger is as fast for a robot whose clock runs slow).
     start, end, count = (200, 150), (1100, 600), 12
 
     def drag():
         for step in range(count + 1):
             touch(start[0] + (end[0] - start[0]) * step // count, start[1] + (end[1] - start[1]) * step // count)
-            time.sleep(0.05)
+            time.sleep(0.05 * scale)
         release()
 
     reports, pointer = watched(drag, 1.5)

@@ -41,7 +41,9 @@ partition its bootloader settings name.
 
 A robot of your own can be cloned from a partition backup set: `scripts/import-backup clone
 <the set>`, `scripts/build-disk clone`, `scripts/emu clone start`
-([docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md)).
+([docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md)). A copy of such a clone can go through the
+BE/5x1 community's upgrade with the robot's own updater (`profiles/be.json`); what works on
+the upgraded copy is in [docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md).
 
 Once it is stopped, `scripts/emu phoenix snapshot fresh` keeps the disk as it is, and
 `scripts/emu phoenix restore fresh` puts it back later (`snapshots` lists them, `forget` deletes

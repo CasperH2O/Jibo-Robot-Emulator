@@ -44,6 +44,18 @@ scripts/emu clone start
   out, as a robot has through its Wi-Fi ([DEVIATIONS.md](DEVIATIONS.md), Machine and kernel).
   Give it a made-up identity first (`"strip_identity": true`) unless the robot itself is
   switched off for good: what a clone tells a server, it tells it as that robot.
+- The upgrade to BE/5x1 that its community describes for a robot that was never set up can be
+  done on such a copy: start it in the developer mode the upgrade asks for, and run the
+  community's commands in it (`scripts/emu be shell`). The robot's own updater then restarts
+  the copy three times; about half an hour at time scale 2. Take a snapshot first
+  (`scripts/emu be snapshot factory`): an update that fails cannot be tried again in a
+  virtual robot. Afterwards the copy runs the BE software in mode
+  `normal`. It speaks, moves and hears its wake word; it does not yet hear what is said to
+  it after that, on any image, so BE's first meeting
+  with its owner stops at its first question.
+- For the upgraded copy, as for the Phoenix image, `"audio": {"speech_enhancement": false}`
+  and a `"timescale"` of 2 for mode `normal` are the settings to start from
+  ([DEVIATIONS.md](DEVIATIONS.md), Configuration).
 
 ## Giving the robot a cloud
 

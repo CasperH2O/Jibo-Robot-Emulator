@@ -76,8 +76,9 @@ def main():
     # Only the robot's own mount points: vhw/init.c adds in-memory mounts of its own.
     mounts = {line.split()[1]: line.split()[0] for line in out.splitlines()
               if line.startswith('/dev/') and line.split()[1] in expected}
-    if mounts.get('/') == '/dev/mmcblk0p1':
-        expected['/'] = '/dev/mmcblk0p1'
+    # A robot runs from either of its two root partitions: an update moves it to the other.
+    if mounts.get('/') in ('/dev/mmcblk0p1', '/dev/mmcblk0p2'):
+        expected['/'] = mounts['/']
     check('partitions mounted where the robot mounts them', mounts == expected, mounts)
     code, out = run('/usr/bin/jibo-getmode')
     if 'mode' in machine.profile:
