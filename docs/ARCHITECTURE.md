@@ -1,66 +1,89 @@
 # Architecture
 
-Target design.
+Current architecture.
 
 ```mermaid
 flowchart LR
-  subgraph browser["Browser: the robot's body"]
-    body3d["3D body + LED ring"]
-    screen["Screen = emulator framebuffer"]
-    touch["Touch, head pads, power button"]
-    mic["Microphone"]
-    spk["Speaker"]
-    cam["Webcam"]
+  subgraph browser["Browser"]
+    page["Built-in page: screen, joints, LEDs, controls and audio"]
+    body3d["Optional jibo-web-sim: 3D body, screen and face touch"]
+    gl["Draws skill WebGL graphics"]
   end
 
-  subgraph host["Host (Linux, WSL or a Docker container)"]
-    subgraph bridge["vhw bridge"]
-      boards["Motor-board emulator"]
+  subgraph host["Host (Linux / WSL)"]
+    subgraph bridge["Python vhw bridge"]
+      boards["Three motor-board emulators, battery and head pads"]
+      imu["Inertial sensor model"]
       audio["Audio bridge"]
-      camfeed["Camera frame feed"]
-      scr["Screen + touch bridge"]
-      launcher["Launcher: QEMU lifecycle, A/B slot choice"]
+      scr["Screen, touch and WebGL forwarding"]
+      gateway["Optional cloud gateway"]
     end
-    subgraph guest["QEMU vexpress-a15 (Cortex-A15)"]
+    launcher["Launcher: QEMU lifecycle, A/B boot, disks, snapshots and skills"]
+    subgraph guest["QEMU vexpress-a15 (Cortex-A15), default 4 vCPU / 2 GB"]
       kernel["Linux 3.10.104 (ours) + stand-in drivers"]
-      vhw["vhw layer: devices, overrides, guest agent"]
-      parts["Pristine Jibo partitions p1…p6"]
+      vhw["Initramfs: devices, overrides, input and guest agent"]
+      parts["Jibo disk: p1…p6 + two emulated eMMC boot areas"]
       os["init → system manager → services → skill runtime"]
       kernel --> vhw --> parts --> os
     end
-    bridge <-->|"serial ports, virtio, network forwards"| guest
+    launcher --> guest
+    bridge <-->|"serial ports, virtio, shared memory, network forwards"| guest
   end
 
-  cloud["Cloud: not part of this repository (Phoenix, 5x1, or none)"]
+  cloud["Cloud outside this repository: Phoenix, 5x1, or none"]
 
-  browser <-->|"virtual hardware API"| bridge
-  guest -.->|"plain network"| cloud
+  browser <-->|"HTTP / WebSocket virtual hardware API"| bridge
+  guest -.->|"network, optionally via gateway"| cloud
 ```
 
 The same picture as text:
 
 ```
- Browser (built-in page, or another client)           Host (Linux / WSL / Docker container)
-┌─────────────────────────────────┐   ┌──────────────────────────────────────────────────────┐
-│ 3D body + LED ring  ◄───────────┼───┤ vhw bridge                                           │
-│ screen = emulator framebuffer ◄───────┼───┤  ├ motor-board emulator (3 boards, serial packets)   │
-│ touch / head pads / power ──────┼──►│  ├ audio bridge (8-ch mic in, speaker out)           │
-│ microphone ─────────────────────┼──►│  ├ camera frame feed                                 │
-│ speaker ◄───────────────────────┼───┤  ├ screen + touch bridge                             │
-│ webcam ─────────────────────────┼──►│  └ launcher (QEMU lifecycle, A/B slot choice)        │
-└─────────────────────────────────┘   │         │ serial ports · virtio · network forwards   │
-        one documented                │ ┌───────▼──────────────────────────────────────────┐ │
-        "virtual hardware API"        │ │ QEMU vexpress-a15, Cortex-A15                    │ │
-                                      │ │ Linux 3.10.104 (ours) + stub drivers             │ │
-                                      │ │ vhw layer: devices, a few overrides, guest agent │ │
-                                      │ │ ── pristine Jibo partitions p1…p6 ──             │ │
-                                      │ │ init → system manager → services → skill runtime │ │
-                                      │ └──────────────────────────────────────────────────┘ │
-                                      └───────────────────────────┬──────────────────────────┘
-                                                                  │ plain network
-                                      Cloud: not part of this repository. Phoenix, 5x1, or
-                                      none; chosen by the active profile.
+ Browser
+ ┌──────────────────────────────────────────────────────────────┐
+ │ Built-in page                     Optional: jibo-web-sim     │
+ │ • Screen, joint angles, LEDs      • 3D body and LED ring     │
+ │ • Touch, head pads, power         • Screen on face; touch    │
+ │ • Microphone and speaker                                     │
+ │ Browser draws skill WebGL graphics when connected.           │
+ └─────────────────────────────┬────────────────────────────────┘
+                               │ HTTP / WebSocket virtual hardware API
+                               │ localhost:8290
+ Host (Linux / WSL)            ▼
+ ┌──────────────────────────────────────────────────────────────┐
+ │ Python vhw bridge                                            │
+ │ • Three motor boards, LEDs, head pads, battery and charger   │
+ │ • Inertial sensor model; microphone and speaker              │
+ │ • Screen, touch, power and WebGL forwarding                  │
+ │ • Optional cloud gateway                                    │
+ │                                                              │
+ │ Launcher: QEMU lifecycle, A/B boot selection, disks,         │
+ │           snapshots and skill installation                   │
+ │             │ serial ports · virtio · shared memory          │
+ │             │ network forwarding                             │
+ │             ▼                                                │
+ │ ┌──────────────────────────────────────────────────────────┐ │
+ │ │ QEMU vexpress-a15 / Cortex-A15; default 4 vCPU, 2 GB     │ │
+ │ │ Linux 3.10.104 + virtual hardware drivers                │ │
+ │ │ Initramfs: devices, overrides, input and guest agent     │ │
+ │ │                                                          │ │
+ │ │ Jibo disk: p1/p2 root A/B, p3 recovery, p4 services,    │ │
+ │ │            p5 robot state, p6 skills and user data       │ │
+ │ │            + two emulated eMMC boot areas                │ │
+ │ │ init → system manager → services → skill runtime         │ │
+ │ │ Software OpenGL; WebGL forwarded to connected browsers   │ │
+ │ └───────────────────────────┬──────────────────────────────┘ │
+ └─────────────────────────────┼────────────────────────────────┘
+                               │ Network, optionally via gateway
+                               ▼
+ Cloud outside this repository: Phoenix, 5x1, or none.
 ```
+
+The Phoenix profile can route cloud connections through the bridge's TLS gateway. The BE
+profile uses a separate disk and a made-up identity; a clone has been upgraded to BE/5x1,
+but 5x1 speech recognition remains unresolved. The clone profile retains the backup's
+identity and state by default. There are no cameras, so the virtual robot cannot see or
+scan QR codes. Docker packaging is planned.
 
 ## Hardware boundaries
 
