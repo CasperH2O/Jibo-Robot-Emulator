@@ -51,7 +51,10 @@ scripts/emu clone start
   (`scripts/emu be snapshot factory`): an update that fails cannot be tried again in a
   virtual robot. Afterwards the copy runs the BE software in mode
   `normal`. It speaks, moves and hears its wake word; what is said to it after that goes to
-  the 5x1 cloud, which so far answers that it heard no speech, so BE's first meeting with its owner stops at its first question.
+  the 5x1 cloud, which recognises it: BE's first meeting and its tutorial go through, and
+  "Hey Jibo, what time is it" is answered. Answer its
+  first question, "what's your name?", within a few seconds: left unanswered, the first
+  meeting stops there until BE is started again.
 - For the upgraded copy, as for the Phoenix image, `"audio": {"speech_enhancement": false}`
   and a `"timescale"` of 2 for mode `normal` are the settings to start from
   ([DEVIATIONS.md](DEVIATIONS.md), Configuration).

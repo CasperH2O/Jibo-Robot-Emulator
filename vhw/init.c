@@ -341,7 +341,15 @@ static void input_lift(void)
 /* How long the agent may wait before input_travel() has a report to make, in ms. */
 static int input_due(void)
 {
-	return finger.down && finger.steps ? TOUCH_PERIOD_MS : 1000;
+	long left;
+
+	if (!finger.down || !finger.steps)
+		return 1000;
+	/* What is left of the period, not all of it again: the agent wakes for other things as
+	 * well (the microphones' sound arrives all the time), and each time it waited the whole
+	 * period afresh a moving finger was reported late. */
+	left = TOUCH_PERIOD_MS - ms_since(&finger.reported);
+	return left > 0 ? left : 0;
 }
 
 /* The next report of a finger on its way, when it is due. */

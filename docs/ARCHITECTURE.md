@@ -96,7 +96,7 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Inertial sensor (SPI) | `/dev/spidev1.0` | `kernel/stubs/vhw-board.c` models the chip's registers; the bridge sets what it measures and how fast it turns from the body's pose and from where the whole robot is (`bridge/imu.py`), through the guest agent | Sliders to tip and turn the whole robot; buttons to lift and drop it | Works: the body service reports the turning, the tipping (with its lockout) and the fall (`smoke/handling.py`) |
 | Temperatures, fan, backlight, GPIO | The robot's own sysfs paths | `kernel/stubs/vhw-board.c`: fixed values, remembered settings; the lines that power the motor boards and select their bootloader are passed to the emulated boards | Backlight sets screen brightness | Works (P1) |
 | Watchdog | `/dev/watchdog` | The kernel's software watchdog | none | Works (P1) |
-| Microphone array | Sound card `ADC` | Loopback card with the real card's name; the bridge plays sound into its other end with the robot's `aplay` (`bridge/audio.py`) | Hold-to-talk | Works (P3): the robot recognises its wake word in sound sent this way |
+| Microphone array | Sound card `ADC` | Loopback card with the real card's name; the bridge plays into its other end all the time with the robot's `aplay`: a faint noise, as a microphone in a room gives, and on it the sound clients send (`bridge/audio.py`) | Hold-to-talk | Works (P3): the robot recognises its wake word in sound sent this way |
 | Speaker | Sound card `TLV320DAC3100` | The same, reversed, with the robot's `arecord` | Played when the robot pauses | Works (P3): the robot's voice is intelligible |
 | Screen | The generic mode-setting interface, 1280×720 | `kernel/stubs/vhw-display.c`; the host reads the picture from guest memory (`bridge/screen.py`) | The real picture | Works (P2) |
 | GPU (OpenGL) | `libosmesa.so` next to the skill runtime | Mesa's software renderer, built by `gl/build.sh`, when no browser is showing the robot | The skill's WebGL calls are carried out in the browser (`web/gl.js`) | Works: the eye at 5 to 10 frames a second in the browser; one frame every few seconds in the robot alone |
@@ -184,7 +184,7 @@ that merely resolves to this machine, gets 403.
 | `POST /push?x=&y=&z=&seconds=` | The whole robot is accelerated, in g along the world's axes (z is up; -1 is free fall), for `seconds` of the robot's time (0.2 when left out) |
 | `POST /battery?docked=&level=&present=` | The robot is put on its charger (1) or taken off (0); the battery is `level` full (0 to 1); the battery is in the robot (1) or taken out (0). Off the charger the level runs down, and at an empty battery the robot switches itself off |
 | `GET /speaker?from=N` | What the robot's speaker played from byte position N on: 48 kHz, 2 channels, 16-bit little-endian. The header `X-Position` gives the position of the first byte returned; ask next for that plus the length. `from=-1` starts at "now" |
-| `POST /mic` | The body is sound for the robot's microphones: 16 kHz, 1 channel, 16-bit little-endian. It is played to all six microphones |
+| `POST /mic` | The body is sound for the robot's microphones: 16 kHz, 1 channel, 16-bit little-endian. It is played to all six microphones, on their noise, about 0.2 s of the robot's time after it arrives |
 | `GET /gl` (WebSocket) | For a page showing the robot: first a batch that rebuilds what the skill's WebGL contexts hold, then every batch of calls as the skill makes them. The format is described in `bridge/gl_state.py` |
 | `GET /gl/robot` (WebSocket) | For the script in the skill's page: it sends the batches |
 | `POST /gl/eval` | For tooling: evaluates the body as JavaScript in the skill's page; the debugging protocol's reply as JSON |
@@ -194,7 +194,10 @@ that merely resolves to this machine, gets 403.
 Sound follows the robot's clock. With the time scale at 2, a sentence the robot speaks for
 two seconds arrives over four; the built-in page collects it until the robot pauses and
 then plays it at normal speed. Sound sent to the microphones is taken in at the robot's pace
-as well, so a client sends a whole utterance and the bridge feeds it.
+as well, so a client sends a whole utterance and the bridge feeds it. The microphones are
+never silent: a robot that hears exact silence sends its speech hub next to nothing, since
+silence compresses to almost nothing, and the end of a sentence then stays in the robot
+waiting for sound to follow it.
 
 ## Disk
 
