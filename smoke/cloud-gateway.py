@@ -11,6 +11,8 @@ and a client that behaves as the robot does. Checks that
 - a request signed an hour ago arrives signed for now, with a signature that is valid for the
   robot's key; a request signed with another key goes on as it came;
 - a name the profile does not map is refused;
+- a server that neither accepts nor refuses a connection gets the gateway's time-out, and the
+  robot its answer (skipped, and said so, on a host where such a server cannot be made);
 - the robot's hosts file and keys are produced as the profile says.
 Exit status 0 means every check passed.
 """
@@ -19,8 +21,10 @@ import datetime
 import hashlib
 import json
 import shutil
+import socket
 import ssl
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -53,6 +57,28 @@ def signed(host, body, stamp, secret=SECRET):
     return ('POST / HTTP/1.1\r\n' + '\r\n'.join(lines) + '\r\n\r\n').encode() + body
 
 
+def deaf_server():
+    """A port on which a connection is neither accepted nor refused: a listener whose queue of
+    waiting connections is full. Returns the sockets to keep open and the port; the port is
+    None on a host that refuses or accepts the connection all the same."""
+    listener = socket.socket()
+    listener.bind(('127.0.0.1', 0))
+    listener.listen(0)
+    port = listener.getsockname()[1]
+    held = [listener]
+    for _ in range(64):
+        caller = socket.socket()
+        caller.settimeout(1)
+        held.append(caller)
+        try:
+            caller.connect(('127.0.0.1', port))
+        except TimeoutError:
+            return held, port
+        except OSError:
+            break
+    return held, None
+
+
 async def main():
     received = []
 
@@ -69,6 +95,9 @@ async def main():
     server = await asyncio.start_server(upstream, '127.0.0.1', 0)
     port = server.sockets[0].getsockname()[1]
     PROFILE['cloud']['hosts'] = {'api.example.test': f'http://127.0.0.1:{port}'}
+    held, deaf = deaf_server()
+    if deaf:
+        PROFILE['cloud']['hosts']['deaf.example.test'] = f'http://127.0.0.1:{deaf}'
     where = cloud.directory(PROFILE)
     shutil.rmtree(disk.vm_dir(PROFILE), ignore_errors=True)
     try:
@@ -134,9 +163,22 @@ async def main():
         before = len(received)
         reply = await send(b'GET / HTTP/1.1\r\nHost: elsewhere.example.test\r\n\r\n')
         check('a name the profile does not map is refused', reply.startswith(b'HTTP/1.1 502') and len(received) == before)
+
+        if deaf:
+            began = time.monotonic()
+            reply = await send(b'GET / HTTP/1.1\r\nHost: deaf.example.test\r\n\r\n', 'deaf.example.test')
+            took = time.monotonic() - began
+            check('a server that neither accepts nor refuses is given up after the time-out, with an answer',
+                  reply.startswith(b'HTTP/1.1 502') and gateway_module.CONNECT - 1 < took < gateway_module.CONNECT + 3
+                  and gateway.counts['unreachable'] == 1, f'{reply[:12].decode("latin-1")} after {took:.1f} s')
+        else:
+            print('SKIP  a server that neither accepts nor refuses (this host refuses or accepts a connection '
+                  'to a full listener)', flush=True)
         listener.close()
     finally:
         server.close()
+        for one in held:
+            one.close()
         shutil.rmtree(disk.vm_dir(PROFILE), ignore_errors=True)
     print('GO' if all(checks) else 'NO-GO')
     return 0 if all(checks) else 1
