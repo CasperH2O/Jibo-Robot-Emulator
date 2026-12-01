@@ -110,17 +110,17 @@ def main():
     left = samples[0::2]
     loud = [index for index, value in enumerate(left) if abs(value) > 500]
     words = left[max(0, loud[0] - 9600):loud[-1] + 9600:3] if loud else ()
-    code, lines = machine.execute('grep -a -c "" /var/log/messages')
+    mark = machine.log_mark()
     cloud = json.loads(bridge('/state')[1]).get('cloud') or {}  # the gateway's counters before
     bridge('/mic', struct.pack(f'<{len(words)}h', *words))
-    heard = ''
+    heard = []
     for _ in range(15):
         time.sleep(machine.timescale)
-        code, heard = machine.execute(f'tail -n +{int(lines) + 1} /var/log/messages | grep -a -c \'"type":"hotphrase"\'')
-        if heard.strip() not in ('', '0'):
+        heard = machine.log_since(mark, 'type.:.hotphrase')
+        if heard:
             break
     recognised = check('the robot recognises its wake word in sound sent to its microphones',
-                       heard.strip() not in ('', '0'), f'{len(words) / 16000:.1f} s of sound sent')
+                       heard, f'{len(words) / 16000:.1f} s of sound sent')
 
     # With keys for a cloud, the robot then opens a listening connection to its speech hub.
     # Whether a cloud answers is not this repository's business: none reachable is reported,

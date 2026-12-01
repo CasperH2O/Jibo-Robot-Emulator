@@ -107,11 +107,6 @@ class Meter:
         return round(100 * delta[3] / max(sum(delta), 1)), t1 - t0
 
 
-def log_lines(machine, since_line, pattern):
-    _, out = machine.execute(f'tail -n +{since_line + 1} /var/log/messages | grep -a -E "{pattern}"', timeout=120)
-    return [line for line in out.splitlines() if line.strip()]
-
-
 def forwarding_module():
     spec = importlib.util.spec_from_file_location('p2_forwarding', REPO / 'smoke/p2-forwarding.py')
     module = importlib.util.module_from_spec(spec)
@@ -180,8 +175,7 @@ def main():
     swing = {name: [0, angle, -angle, 0] for name, angle in SWING.items()}
     animation = services.animation(swing, 3.0)
     heard_clip = SOUNDS / 'hey-jibo.raw'
-    _, lines = machine.execute('grep -a -c "" /var/log/messages')
-    lines = int(lines)
+    mark = machine.log_mark()
     meter = Meter(machine)
     started = time.monotonic()
     position0 = int(bridge('/speaker?from=-1')[0]['X-Position'])
@@ -232,8 +226,8 @@ def main():
     wall = time.monotonic() - started
     position1 = int(bridge('/speaker?from=-1')[0]['X-Position'])
     recorded = (position1 - position0) / (48000 * 4)
-    xruns = log_lines(machine, lines, 'underrun|overrun|XRUN|Short read|Broken pipe')
-    wake = len(log_lines(machine, lines, 'type.:.hotphrase'))
+    xruns = machine.log_since(mark, 'underrun|overrun|XRUN|Short read|Broken pipe')
+    wake = len(machine.log_since(mark, 'type.:.hotphrase'))
     numbers.update({'robot_seconds': round(robot_seconds, 1), 'idle_percent': idle, 'rounds': rounds,
                     'speaker_recorded_s': round(recorded, 1), 'wall_s': round(wall, 1), 'motor_timeouts': timeouts,
                     'joint_range_rad': [round(h - l, 2) for h, l in zip(high, low)], 'xrun_lines': len(xruns),

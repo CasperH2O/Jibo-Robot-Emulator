@@ -385,6 +385,30 @@ class Emulator:
             raise (TimeoutError if error.code == 504 else RuntimeError)(message) from None
         return result['status'], result['output']
 
+    def log_mark(self):
+        """A place in the robot's system log, to read on from later with log_since()."""
+        _, out = self.execute('tail -n 1 /var/log/messages | cut -c1-32; grep -a -c "" /var/log/messages')
+        parts = out.split()
+        stamp = parts[0] if len(parts) > 1 else ''
+        stamped = re.match(r'\d{4}-\d\d-\d\dT[\d:.]+[+-]\d\d:\d\d$', stamp)
+        return (stamp if stamped else None), int(parts[-1]) if parts else 0
+
+    def log_since(self, mark, pattern, timeout=120):
+        """The lines the robot's system log gained since a mark that match an extended regular
+        expression.
+
+        The robot starts a new log file every twenty minutes or so, so a line's number says
+        nothing: lines are found by their time stamps, in the log and in the one before it.
+        Only a log whose lines do not begin with such a stamp is read by line number."""
+        stamp, lines = mark
+        if stamp:
+            source = ("cat /var/log/messages.1 /var/log/messages 2>/dev/null | "
+                      f"awk -v s='{stamp}' 'substr($0, 1, 32) > s'")
+        else:
+            source = f'tail -n +{lines + 1} /var/log/messages'
+        _, out = self.execute(f"{source} | grep -a -E '{pattern}'", timeout=timeout)
+        return [line for line in out.splitlines() if line.strip()]
+
     def put(self, path, data, timeout=300):
         """Write a file in the guest, through the host bridge and the guest agent."""
         request = urllib.request.Request(
