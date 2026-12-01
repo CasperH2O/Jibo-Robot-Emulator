@@ -16,11 +16,21 @@ This repository is meant to be public, so everything in it must be publishable.
 - **No secrets, no personal state:** keys, credentials, robot identities and photos stay under
   the git-ignored `data/`.
 
-`scripts/publication-check` (P5) will enforce what can be checked mechanically.
+`scripts/publication-check` enforces what can be checked mechanically, in every file and in
+the whole history: only text and nothing large, no keys or tokens, no home directories. On
+your own machine it also looks for the identity of a robot you imported and the keys of your
+virtual robots, which it reads under `data/`, and for every word you list in
+`data/private-words.txt` (one per line): the place for anything that must not be named here.
+Run it before you commit; CI runs it too, without what only your machine knows. Where
+knowledge came from it cannot check: that stays with you.
 
 ## Workflow
 
 - `main` always passes its smokes. One branch and pull request per phase or feature.
+- `smoke/without-robot.py` runs everything that needs no robot software, the publication check
+  included, in a second; CI runs the same on every push. The checks that take a profile need a
+  robot's image and are run by hand: after a change to `bridge/`, `vhw/`, `kernel/` or `qemu/`,
+  at least `p1-services`, `p3-body`, `realtime` and (in mode `normal`) `p2-forwarding`.
 - Commit subjects start with an area: `docs:`, `kernel:`, `setup:`, `bridge:`, `fix:`.
 - A tag per passed gate: `p0-boot`, `p1-services`, …
 - A change that makes the emulator differ from a real robot adds a line to

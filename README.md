@@ -6,13 +6,18 @@ The robot's actual OS image boots under QEMU with its own init, system manager, 
 skill runtime. Only the hardware is replaced: motor boards, microphones, speaker, screen and
 touch become stubs that connect to a browser page. It has no cameras yet: the robot is blind.
 
-**Status: early.** The robot's own init boots, all its native services start, its real motion
-stack drives emulated motor boards, and it speaks and hears its wake word through a page in
-your browser. Registered with a cloud of your choosing, its main skill shows Jibo's eye, which
-your browser draws from the skill's own WebGL calls, and it answers a spoken question (phases
-P0 to P3 have passed). It runs in real time on a laptop, with our own build of QEMU, and speaks
-without stuttering as long as the laptop has nothing else to do
-([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+**Status.** Two robots run this way: the Phoenix OS image, and a copy of a real robot's backup
+that was taken through the BE/5x1 community's upgrade inside the emulator, by the robot's own
+updater. Each boots with its own init, starts all its native services, drives emulated motor
+boards with its real motion stack, and speaks and hears its wake word through a page in your
+browser. Registered with its cloud, each shows its main skill, which your browser draws from
+the skill's own WebGL calls, and answers "Hey Jibo, what time is it". The robot can be tipped,
+lifted, touched and taken off its charger; its disk can be kept and put back; skills can be
+installed; and its own updater installs an OS update and restarts into it. The Phoenix robot
+runs in real time on a laptop, with our own build of QEMU, and speaks without stuttering as
+long as the laptop has nothing else to do ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)); in
+mode `normal` both are better at half speed. [docs/DEVIATIONS.md](docs/DEVIATIONS.md) lists every difference from a
+real robot.
 
 This repository contains **no robot software**. You download a community OS image or bring a
 backup of your own robot; see [docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md). It also ships
@@ -64,7 +69,9 @@ where it is put,
 `smoke/p6-update.py` that the robot's own updater installs an OS update and restarts into it, and
 `smoke/fp-equal.py` that our QEMU's shorter floating-point arithmetic changes no result;
 `smoke/cloud-gateway.py`, `smoke/gl-state.py`, `smoke/bootloader.py` and `smoke/board-flash.py`
-(the emulated motor boards take a firmware as the robot's updater gives them one) need no robot.
+(the emulated motor boards take a firmware as the robot's updater gives them one) need no robot;
+`smoke/without-robot.py` runs those four and `scripts/publication-check` in one go, on a fresh
+checkout, and is what CI runs.
 
 The robot can also have a 3D body: jibo-web-sim, opened with `?backend=robot-vm` (its branch
 `feat/robot-vm-backend`), follows the virtual robot's joints and light ring, shows its screen

@@ -15,6 +15,28 @@ profile obtains a robot image, or you supply one.
 
 `scripts/setup --check` reports which inputs are present.
 
+## What a profile says
+
+A profile is a file `profiles/<name>.json`; every script takes that name. Its settings:
+
+| Setting | What it does | Without it |
+|---|---|---|
+| `"name"` | The virtual robot's name: its state is kept under `data/robots/<name>/`, and its made-up identity is `robot-emu-<name>`. A copy of a profile under another file name with its own `"name"` is another robot | required |
+| `"description"` | For people | |
+| `"image"` | Where the partitions come from. `"kind": "flash-archive"` is a downloaded OS image, pinned by address, size and SHA-256 (`scripts/fetch-image`); `"kind": "backup-set"` is a backup of your own robot (`scripts/import-backup`). The `"id"` names the directory under `data/images/`; profiles with the same id share the image, which is never changed | required |
+| `"mode"` | The robot's mode on a newly built disk: `int-developer`, `developer`, `normal` or `oobe` | required for a downloaded image; a backup keeps the robot's own |
+| `"identity"` | Values of your own for the made-up identity: `serial_number`, `name`, `cpuid`, `wifi_mac` | `VM0000000001`, `robot-emu-<name>`, and so on |
+| `"strip_identity"` | For a backup: `true` gives the made-up identity and host name instead of the robot's own, and removes its keys for a cloud | the clone is the robot it was copied from |
+| `"internet"` | `true` gives the robot a way out to the internet through its wired port | it reaches this machine and nothing else |
+| `"timescale"` | How many times slower than yours the robot's clock runs: 1 is real time ([DEVIATIONS.md](DEVIATIONS.md), Time) | 4 |
+| `"audio": {"speech_enhancement": false}` | Turns off the microphone array's processing, which the emulated processors cannot keep up with ([DEVIATIONS.md](DEVIATIONS.md), Configuration) | on, as on a robot |
+| `"screen": {"forward_gl": false}` | The robot draws a skill's 3D graphics itself, whether or not a browser shows it ([DEVIATIONS.md](DEVIATIONS.md), Skill runtime) | a browser showing the robot draws them |
+| `"cloud"` | Where the robot's cloud is; see [Giving the robot a cloud](#giving-the-robot-a-cloud) | the robot's host names are left alone |
+
+`"mode"`, `"identity"` and `"strip_identity"` are used when the disk is built
+(`scripts/build-disk`); the others at every start. `scripts/emu <profile> start --mode <mode>`
+changes the mode of a disk that exists, from then on.
+
 ## A clone of your own robot
 
 A backup set, as the community's backup tools write one, is a `backup-set.json` and one image

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
 config VHW_BOARD
 	bool "Stand-ins for a Jibo robot's main-board devices"
 	depends on THERMAL && HWMON && BACKLIGHT_CLASS_DEVICE && GPIOLIB && SPI_MASTER
