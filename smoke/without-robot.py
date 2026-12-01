@@ -3,7 +3,7 @@
 
     smoke/without-robot.py
 
-Needs nothing fetched or built (no data/): a fresh checkout is enough. It is what CI runs. Checks that
+Needs nothing fetched or built (no data/): a fresh checkout is enough. Checks that
 - every Python file, shell script, settings file and page script in the repository is well formed;
 - the checks that need no robot pass: smoke/cloud-gateway.py, gl-state.py, bootloader.py and
   board-flash.py;

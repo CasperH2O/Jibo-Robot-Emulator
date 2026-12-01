@@ -70,8 +70,8 @@ where it is put,
 `smoke/fp-equal.py` that our QEMU's shorter floating-point arithmetic changes no result;
 `smoke/cloud-gateway.py`, `smoke/gl-state.py`, `smoke/bootloader.py` and `smoke/board-flash.py`
 (the emulated motor boards take a firmware as the robot's updater gives them one) need no robot;
-`smoke/without-robot.py` runs those four and `scripts/publication-check` in one go, on a fresh
-checkout, and is what CI runs.
+`smoke/without-robot.py` runs those four and `scripts/publication-check` in one go; a fresh
+checkout is enough for it.
 
 The robot can also have a 3D body: jibo-web-sim, opened with `?backend=robot-vm` (its branch
 `feat/robot-vm-backend`), follows the virtual robot's joints and light ring, shows its screen
