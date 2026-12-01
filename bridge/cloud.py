@@ -24,6 +24,7 @@ import urllib.parse
 
 ALGORITHM = 'AWS4-HMAC-SHA256'
 LIMIT = 1 << 16  # the most header bytes a request may have
+CONNECT = 5  # seconds a server gets to accept a connection
 
 
 def log(text):
@@ -170,10 +171,12 @@ class Gateway:
                             'signed requests go on with the time on the robot\'s clock')
         host, port = self.routes[name]
         try:
-            upstream_reader, upstream_writer = await asyncio.open_connection(host, port)
+            # Where a closed port swallows a connection instead of refusing it, the robot would
+            # wait minutes for each answer; its shutdown, which uploads its log, never ends.
+            upstream_reader, upstream_writer = await asyncio.wait_for(asyncio.open_connection(host, port), CONNECT)
         except OSError as error:
             self.counts['unreachable'] += 1
-            log(f'{name}: nothing answers at {host}:{port} ({error})')
+            log(f'{name}: nothing answers at {host}:{port} ({str(error) or f"no connection in {CONNECT} s"})')
             await self._refuse(writer, '502 Bad Gateway', f'robot-emulator: nothing answers at {host}:{port} for {name}')
             return
         if upgrade:
