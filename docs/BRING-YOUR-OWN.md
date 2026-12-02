@@ -29,7 +29,7 @@ A profile is a file `profiles/<name>.json`; every script takes that name. Its se
 | `"strip_identity"` | For a backup: `true` gives the made-up identity and host name instead of the robot's own, and removes its keys for a cloud | the clone is the robot it was copied from |
 | `"internet"` | `true` gives the robot a way out to the internet through its wired port | it reaches this machine and nothing else |
 | `"timescale"` | How many times slower than yours the robot's clock runs: 1 is real time ([DEVIATIONS.md](DEVIATIONS.md), Time) | 4 |
-| `"audio": {"speech_enhancement": false}` | Turns off the microphone array's processing, which the emulated processors cannot keep up with ([DEVIATIONS.md](DEVIATIONS.md), Configuration) | on, as on a robot |
+| `"audio": {"speech_enhancement": false}` | Turns off the microphone array's processing, which the emulated processors cannot keep up with at time scale 1; at 2 they nearly can ([DEVIATIONS.md](DEVIATIONS.md), Configuration) | on, as on a robot |
 | `"screen": {"forward_gl": false}` | The robot draws a skill's 3D graphics itself, whether or not a browser shows it ([DEVIATIONS.md](DEVIATIONS.md), Skill runtime) | a browser showing the robot draws them |
 | `"cloud"` | Where the robot's cloud is; see [Giving the robot a cloud](#giving-the-robot-a-cloud) | the robot's host names are left alone |
 

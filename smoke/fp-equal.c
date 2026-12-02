@@ -1,11 +1,15 @@
 /* The robot's side of smoke/fp-equal.py: a digest of the results and the status flags of VFP
  * add, subtract, multiply and divide over many operand pairs (special values and pseudo-random
- * bit patterns), single and double precision, in eight states of the FPSCR. Run under two ways
- * of emulating the same instructions, the digests must be equal. */
+ * bit patterns), single and double precision, in eight states of the FPSCR; and of NEON
+ * single-precision vector add, subtract, multiply, multiply-accumulate and multiply-subtract,
+ * on two and on four lanes. Run under two ways of emulating the same instructions, the digests
+ * must be equal. */
+#include <arm_neon.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static inline uint32_t get_fpscr(void) { uint32_t v; __asm__ volatile("vmrs %0, fpscr" : "=r"(v)); return v; }
 static inline void set_fpscr(uint32_t v) { __asm__ volatile("vmsr fpscr, %0" : : "r"(v)); }
@@ -79,6 +83,71 @@ static void sops(uint32_t a, uint32_t b, uint32_t fpscr0)
 #undef ONE
 }
 
+/* One lane's operand: mostly ordinary numbers, so that most vectors are ordinary in every lane
+ * (the case the short way takes), with zeros and now and then anything at all. */
+static uint32_t vpick(void)
+{
+    uint32_t r = (uint32_t)rnd();
+    switch (rnd() % 16) {
+    case 0: return spick((int)(rnd() % 4096));
+    case 1: case 2: return r & 0x80000000u;                                    /* a zero */
+    case 3: return (r & 0x807fffffu) | ((uint32_t)(60 + rnd() % 8) << 23);     /* products near the smallest normal */
+    case 4: return (r & 0x807fffffu) | ((uint32_t)(1 + rnd() % 3) << 23);      /* sums and differences below it */
+    default: return (r & 0x807fffffu) | ((uint32_t)(127 + (int)(rnd() % 40) - 20) << 23);
+    }
+}
+
+/* The FPSCR is set once for a run of vectors and read after each: a write to it clears what
+ * the vector operations have raised so far, and the short way is only taken once inexact is
+ * raised again. */
+static void vops(int count, uint32_t fpscr0)
+{
+    uint32_t a[4], b[4], c[4], r[4];
+    for (int i = 0; i < count; i++) {
+        if (i % 16 == 0) set_fpscr(fpscr0);
+        for (int k = 0; k < 4; k++) { a[k] = vpick(); b[k] = vpick(); c[k] = vpick(); }
+        switch (rnd() % 8) {
+        case 0: b[rnd() % 4] = a[0] ^ 0x80000000u; a[1] = b[1]; break;        /* sums that come to zero */
+        case 1: a[rnd() % 4] = spick((int)(rnd() % NS)); break;                /* one special lane */
+        case 2: c[rnd() % 4] = spick((int)(rnd() % NS)); break;
+        default: break;
+        }
+        float32x4_t x = vreinterpretq_f32_u32(vld1q_u32(a)), y = vreinterpretq_f32_u32(vld1q_u32(b)),
+                    z = vreinterpretq_f32_u32(vld1q_u32(c));
+#define FOUR(expr) vst1q_u32(r, vreinterpretq_u32_f32(expr)); mix(r[0] | (uint64_t)r[1] << 32); \
+                   mix(r[2] | (uint64_t)r[3] << 32); mix(get_fpscr());
+        FOUR(vaddq_f32(x, y)) FOUR(vsubq_f32(x, y)) FOUR(vmulq_f32(x, y)) FOUR(vmlaq_f32(z, x, y)) FOUR(vmlsq_f32(z, x, y))
+#undef FOUR
+        float32x2_t p = vget_low_f32(x), q = vget_high_f32(y), w = vget_low_f32(z);
+#define TWO(expr) vst1_u32(r, vreinterpret_u32_f32(expr)); mix(r[0] | (uint64_t)r[1] << 32); mix(get_fpscr());
+        TWO(vadd_f32(p, q)) TWO(vsub_f32(p, q)) TWO(vmul_f32(p, q)) TWO(vmla_f32(w, p, q)) TWO(vmls_f32(w, p, q))
+#undef TWO
+    }
+}
+
+/* Ordinary numbers only, and nothing but the arithmetic: for the time it takes. (A point
+ * turned round the origin a little at a time: the numbers stay as large as they are.) */
+static void vplain(int count)
+{
+    float32x4_t x = { 1.0f, 0.5f, -0.25f, 0.125f }, y = { 0.75f, -1.5f, 1.25f, 2.0f };
+    float32x4_t c = vdupq_n_f32(0.99999994f), s = vdupq_n_f32(0.00034526698f);
+    uint32_t r[4];
+    for (int i = 0; i < count; i++) {
+        float32x4_t turned = vmlsq_f32(vmulq_f32(x, c), y, s);
+        y = vmlaq_f32(vmulq_f32(y, c), x, s);
+        x = vsubq_f32(vaddq_f32(turned, y), y);
+    }
+    vst1q_u32(r, vreinterpretq_u32_f32(vaddq_f32(x, y)));
+    mix(r[0] | (uint64_t)r[1] << 32); mix(r[2] | (uint64_t)r[3] << 32); mix(get_fpscr());
+}
+
+static double seconds(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
 int main(int argc, char **argv)
 {
     int n = argc > 1 ? atoi(argv[1]) : 200000;
@@ -94,6 +163,17 @@ int main(int argc, char **argv)
         for (int i = 0; i < count; i++) { dops(dpick(ND + i), dpick(ND + (int)(rnd() % 4096)), modes[m]); sops(spick(NS + i), spick(NS + (int)(rnd() % 4096)), modes[m]); }
         printf("fpscr %08x: %016llx\n", modes[m], (unsigned long long)(digest ^ before));
     }
+    for (unsigned m = 0; m < sizeof modes / sizeof modes[0]; m++) {
+        uint64_t before = digest;
+        vops(m == 1 ? n : n / 8, modes[m]);
+        printf("vectors, fpscr %08x: %016llx\n", modes[m], (unsigned long long)(digest ^ before));
+    }
+    /* Not part of the comparison: how long plain vector arithmetic takes, which shows whether
+     * the short way was taken. */
+    double start = seconds();
+    set_fpscr(0);
+    vplain(16 * n);
+    fprintf(stderr, "time %.2f\n", seconds() - start);
     printf("digest %016llx\n", (unsigned long long)digest);
     return 0;
 }

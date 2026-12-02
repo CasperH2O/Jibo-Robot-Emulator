@@ -1,0 +1,233 @@
+robot-emulator: a short way through NEON single-precision vector arithmetic for QEMU 8.2.2
+(arm-softmmu), on top of 0001 and 0002. It changes nothing the guest can observe.
+docs/PERFORMANCE.md says what it is for and what it measured.
+
+A sixth switch, 32 (RV_FLAGS in the environment, default now 63, all on; the monitor command
+"rv FLAGS" changes it while running): the helpers for vector add, subtract, multiply,
+multiply-accumulate and multiply-subtract of single-precision lanes (VADD, VSUB, VMUL, VMLA,
+VMLS; target/arm/tcg/vec_helper.c) compute a whole vector with the host's arithmetic, without
+a call into softfloat for each lane, when every lane is a case whose outcome is the host's:
+- the cases in which softfloat itself takes the host's result (inexact already raised,
+  rounding to nearest, operands zero or normal, a result normal and above the smallest normal);
+- a result that is exactly zero (a product with a zero operand, a sum or difference that comes
+  to zero), which softfloat works out the long way to the same zero and no flag;
+- with flush-to-zero in force and its flag already raised, a result below the smallest normal,
+  which softfloat makes a zero of the same sign, raising that flag and no other.
+Any other lane (a subnormal operand, an infinity, a NaN, a result that is exactly the smallest
+normal or that overflows) sends the whole vector through softfloat as before, before anything
+is written. smoke/fp-equal checks results and status flags both ways.
+
+--- a/include/exec/rvstats.h
++++ b/include/exec/rvstats.h
+@@ -45,7 +45,8 @@
+ #define RV_F_FP      4   /* short floating-point helpers */
+ #define RV_F_CPSR    8   /* no hflags rebuild when a CPSR write changes none of its inputs */
+ #define RV_F_JCTAG   16  /* jump caches survive a change of address space and the end of a block */
+-#define RV_F_ALL     31
++#define RV_F_VEC     32  /* short single-precision vector arithmetic */
++#define RV_F_ALL     63
+ 
+ /* Who takes the big lock: one row per place that does, filled in by the taker, under the lock. */
+ typedef struct RvBqlSite {
+--- a/target/arm/tcg/vec_helper.c
++++ b/target/arm/tcg/vec_helper.c
+@@ -25,6 +25,7 @@
+ #include "qemu/int128.h"
+ #include "crypto/clmul.h"
+ #include "vec_internal.h"
++#include "exec/rvstats.h"
+ 
+ /*
+  * Data for expanding active predicate bits to bytes, for byte elements.
+@@ -1195,16 +1196,150 @@
+     clear_tail(d, oprsz, simd_maxsz(desc));                                \
+ }
+ 
++/*
++ * robot-emulator: single-precision vector add, subtract, multiply and multiply-accumulate without a
++ * call into softfloat for each element, in the cases where the host's result is softfloat's
++ * and no status flag changes. These are the cases in which softfloat itself takes the host's
++ * result (float32_gen2 in fpu/softfloat.c): inexact already raised, rounding to nearest,
++ * every operand zero or normal, the result normal and above the smallest normal. And two
++ * kinds that softfloat works out the long way, with an outcome that is known beforehand:
++ * - a result that is exactly zero: a product with a zero operand, or a sum or difference
++ *   that comes to zero (operands that are zero or normal have no sum between zero and the
++ *   smallest subnormal that is not exact). The host's zero has the same sign.
++ * - with flush-to-zero in force and its flag (output denormal) already raised: a result whose
++ *   exact value lies below the smallest normal. softfloat makes it a zero of the result's
++ *   sign and raises that flag and no other (parts_uncanon_normal). The host's result is then
++ *   below the smallest normal too, and has that sign.
++ * Subnormal operands, infinities, NaNs, results that are exactly the smallest normal (the
++ * host may have rounded up to it) and results that overflow go to softfloat as before, the
++ * whole vector, before any element is written. Two lanes are done as four, the other two
++ * zero.
++ */
++#pragma STDC FP_CONTRACT OFF
++typedef uint32_t RvU4 __attribute__((vector_size(16)));
++typedef int32_t RvI4 __attribute__((vector_size(16)));
++typedef uint64_t RvQ2 __attribute__((vector_size(16)));
++typedef float RvF4 __attribute__((vector_size(16)));
++typedef RvU4 RvU4Anywhere __attribute__((aligned(1), may_alias));
++typedef uint64_t RvQAnywhere __attribute__((aligned(1), may_alias));
++#define RV_S_MIN        0x00800000
++#define RV_S_INF        0x7f800000
++
++/* 0: the long way. 1: the short way. 2: the short way, and a result may be flushed to zero. */
++static inline int rv_vec_plain(const float_status *s, intptr_t oprsz)
++{
++    if (!(rv_flags & RV_F_VEC) || (oprsz != 16 && oprsz != 8) ||
++        !(s->float_exception_flags & float_flag_inexact) ||
++        s->float_rounding_mode != float_round_nearest_even) {
++        return 0;
++    }
++    return s->flush_to_zero && (s->float_exception_flags & float_flag_output_denormal) ? 2 : 1;
++}
++
++static inline RvU4 rv_load(const void *from, intptr_t oprsz)
++{
++    if (oprsz == 16) {
++        return *(const RvU4Anywhere *)from;
++    }
++    return (RvU4)(RvQ2){ *(const RvQAnywhere *)from, 0 };
++}
++
++static inline void rv_store(void *to, RvU4 x, intptr_t oprsz)
++{
++    if (oprsz == 16) {
++        *(RvU4Anywhere *)to = x;
++    } else {
++        *(RvQAnywhere *)to = ((RvQ2)x)[0];
++    }
++}
++
++/* Lane tests: all ones in the lanes that pass. Magnitudes are below 2^31, so they compare as
++ * signed numbers. */
++#define RV_MAGNITUDE(x)  ((RvI4)((x) & 0x7fffffffu))
++
++static inline RvU4 rv_zero(RvU4 x)
++{
++    return (RvU4)(RV_MAGNITUDE(x) == 0);
++}
++
++static inline RvU4 rv_zero_or_normal(RvU4 x)
++{
++    return (RvU4)(RV_MAGNITUDE(x) == 0) |
++           (RvU4)((RV_MAGNITUDE(x) >= RV_S_MIN) & (RV_MAGNITUDE(x) < RV_S_INF));
++}
++
++static inline RvU4 rv_above_smallest(RvU4 x)
++{
++    return (RvU4)((RV_MAGNITUDE(x) > RV_S_MIN) & (RV_MAGNITUDE(x) < RV_S_INF));
++}
++
++static inline RvU4 rv_below_smallest(RvU4 x)
++{
++    return (RvU4)(RV_MAGNITUDE(x) < RV_S_MIN);
++}
++
++/*
++ * The result of an operation whose host result is `r`, and in *good the lanes in which it is
++ * softfloat's. `exact_zero` marks the lanes whose result is exactly zero; `plain` is what
++ * rv_vec_plain() said.
++ */
++static inline RvU4 rv_settle(RvU4 r, RvU4 operands, RvU4 exact_zero, int plain, RvU4 *good)
++{
++    uint32_t may = plain == 2 ? ~0u : 0;
++    RvU4 flushed = rv_below_smallest(r) & ~exact_zero & (RvU4){ may, may, may, may };
++    *good &= operands & (rv_above_smallest(r) | exact_zero | flushed);
++    return r & ~(flushed & 0x7fffffffu);
++}
++
++static inline bool rv_all(RvU4 lanes)
++{
++    RvQ2 halves = (RvQ2)lanes;
++    return (halves[0] & halves[1]) == ~0ull;
++}
++
++static inline RvU4 rv_sum(RvU4 a, RvU4 b, RvU4 r, int plain, RvU4 *good)
++{
++    return rv_settle(r, rv_zero_or_normal(a) & rv_zero_or_normal(b), rv_zero(r), plain, good);
++}
++
++static inline RvU4 rv_product(RvU4 a, RvU4 b, RvU4 r, int plain, RvU4 *good)
++{
++    return rv_settle(r, rv_zero_or_normal(a) & rv_zero_or_normal(b), rv_zero(a) | rv_zero(b), plain,
++                     good);
++}
++
++#define RV_3OP(NAME, OP, SETTLE, FUNC) \
++void HELPER(NAME)(void *vd, void *vn, void *vm, void *stat, uint32_t desc) \
++{                                                                          \
++    intptr_t i, oprsz = simd_oprsz(desc);                                  \
++    float32 *d = vd, *n = vn, *m = vm;                                     \
++    int plain = rv_vec_plain(stat, oprsz);                                 \
++    if (likely(plain)) {                                                   \
++        RvU4 a = rv_load(n, oprsz), b = rv_load(m, oprsz);                 \
++        RvU4 good = { ~0u, ~0u, ~0u, ~0u };                                \
++        RvU4 r = SETTLE(a, b, (RvU4)((RvF4)a OP (RvF4)b), plain, &good);       \
++        if (likely(rv_all(good))) {                                        \
++            rv_store(d, r, oprsz);                                         \
++            clear_tail(d, oprsz, simd_maxsz(desc));                        \
++            return;                                                        \
++        }                                                                  \
++    }                                                                      \
++    for (i = 0; i < oprsz / 4; i++) {                                      \
++        d[i] = FUNC(n[i], m[i], stat);                                     \
++    }                                                                      \
++    clear_tail(d, oprsz, simd_maxsz(desc));                                \
++}
++
+ DO_3OP(gvec_fadd_h, float16_add, float16)
+-DO_3OP(gvec_fadd_s, float32_add, float32)
++RV_3OP(gvec_fadd_s, +, rv_sum, float32_add)
+ DO_3OP(gvec_fadd_d, float64_add, float64)
+ 
+ DO_3OP(gvec_fsub_h, float16_sub, float16)
+-DO_3OP(gvec_fsub_s, float32_sub, float32)
++RV_3OP(gvec_fsub_s, -, rv_sum, float32_sub)
+ DO_3OP(gvec_fsub_d, float64_sub, float64)
+ 
+ DO_3OP(gvec_fmul_h, float16_mul, float16)
+-DO_3OP(gvec_fmul_s, float32_mul, float32)
++RV_3OP(gvec_fmul_s, *, rv_product, float32_mul)
+ DO_3OP(gvec_fmul_d, float64_mul, float64)
+ 
+ DO_3OP(gvec_ftsmul_h, float16_ftsmul, float16)
+@@ -1321,11 +1456,35 @@
+     clear_tail(d, oprsz, simd_maxsz(desc));                                \
+ }
+ 
++/* robot-emulator: the same for multiply-accumulate, which is a product and then a sum, each rounded. */
++#define RV_MULADD(NAME, OP, FUNC) \
++void HELPER(NAME)(void *vd, void *vn, void *vm, void *stat, uint32_t desc) \
++{                                                                          \
++    intptr_t i, oprsz = simd_oprsz(desc);                                  \
++    float32 *d = vd, *n = vn, *m = vm;                                     \
++    int plain = rv_vec_plain(stat, oprsz);                                 \
++    if (likely(plain)) {                                                   \
++        RvU4 a = rv_load(n, oprsz), b = rv_load(m, oprsz), c = rv_load(d, oprsz); \
++        RvU4 good = { ~0u, ~0u, ~0u, ~0u };                                \
++        RvU4 product = rv_product(a, b, (RvU4)((RvF4)a * (RvF4)b), plain, &good); \
++        RvU4 r = rv_sum(c, product, (RvU4)((RvF4)c OP (RvF4)product), plain, &good); \
++        if (likely(rv_all(good))) {                                        \
++            rv_store(d, r, oprsz);                                         \
++            clear_tail(d, oprsz, simd_maxsz(desc));                        \
++            return;                                                        \
++        }                                                                  \
++    }                                                                      \
++    for (i = 0; i < oprsz / 4; i++) {                                      \
++        d[i] = FUNC(d[i], n[i], m[i], stat);                               \
++    }                                                                      \
++    clear_tail(d, oprsz, simd_maxsz(desc));                                \
++}
++
+ DO_MULADD(gvec_fmla_h, float16_muladd_nf, float16)
+-DO_MULADD(gvec_fmla_s, float32_muladd_nf, float32)
++RV_MULADD(gvec_fmla_s, +, float32_muladd_nf)
+ 
+ DO_MULADD(gvec_fmls_h, float16_mulsub_nf, float16)
+-DO_MULADD(gvec_fmls_s, float32_mulsub_nf, float32)
++RV_MULADD(gvec_fmls_s, -, float32_mulsub_nf)
+ 
+ DO_MULADD(gvec_vfma_h, float16_muladd_f, float16)
+ DO_MULADD(gvec_vfma_s, float32_muladd_f, float32)
