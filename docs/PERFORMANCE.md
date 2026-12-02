@@ -305,6 +305,14 @@ So speech in mode `normal` needs the speech thread itself to get faster by a six
 check and by a third for real time, and nothing found tonight gives that. Time scale 2
 stays the setting for a robot in mode `normal` that must talk smoothly.
 
+The copy of a robot upgraded to BE/5x1 is further off (2026-12-02). BE at rest keeps 2.6 of the four virtual processors busy at time scale 1
+and leaves 32% idle; its page alone takes 80% of one. With speech, motion and a listening
+turn on top the robot is 11 to 19% idle: the sentence takes 2.8 to 3.0 s, motor commands
+time out in one run of two, and the 5x1 cloud's text for a question comes after 4 to 26
+seconds. At time scale 2 the same robot rests at 70% idle, says the sentence in 1.66 s,
+passes `smoke/realtime.py` with BE running, and has its question answered five times in
+five.
+
 ### What was tried and did not matter
 
 Each of these was a hypothesis with a measurement behind it, kept here so nobody repeats it.
