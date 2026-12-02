@@ -79,7 +79,25 @@ scripts/emu clone start
   meeting stops there until BE is started again.
 - For the upgraded copy, as for the Phoenix image, `"audio": {"speech_enhancement": false}`
   and a `"timescale"` of 2 for mode `normal` are the settings to start from
-  ([DEVIATIONS.md](DEVIATIONS.md), Configuration).
+  ([DEVIATIONS.md](DEVIATIONS.md), Configuration). At 1 the BE software leaves the robot
+  no time to spare: it speaks 1.7 times slower than it should, and the 5x1 cloud takes
+  4 to 26 seconds over a question.
+- In mode `normal`, keep the built-in page open in a browser from the start, or anything else
+  that joins the bridge as a page does. Without one the robot draws BE's graphics itself and BE
+  falls behind: a first touch is lost, and a spoken request is answered with a greeting.
+- An upgraded copy takes a later update as a robot does, with the robot's own updater. In the
+  copy (`scripts/emu be shell`), as root: `jibo-get-update` asks the update server for a
+  package newer than the one installed, `jibo-download-update` fetches it, and
+  `jibo-apply-update` hands it over, called with the display and its key
+  (`DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority`). The robot then restarts twice by itself. BE's own
+  panel offers the same updates and cannot install them in the copy. Take a snapshot first, as for the upgrade.
+- Keep the finished copy as a snapshot and start every test from it:
+  `scripts/emu be snapshot <name>` once, `scripts/emu be restore <name>` before each test. A
+  stop in mode `normal` can end in a power cut. For a snapshot of a robot that was shut down
+  cleanly and starts in mode `normal`: start it in the developer mode
+  (`scripts/emu be start --mode int-developer`), write the mode back in the robot
+  (`echo '{"mode": "normal"}' > /var/jibo/mode.json`), and stop it. A snapshot belongs to its
+  profile; another profile cannot take it yet.
 
 ## Giving the robot a cloud
 
