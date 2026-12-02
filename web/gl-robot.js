@@ -23,6 +23,7 @@
   var socket = null;
   var linked = false;                   // is the bridge following our calls?
   var link = 0;                         // counts the connections to the bridge
+  var early = [], earlyBytes = 0;       // messages made while the connection was still opening
   var nextContext = 1;
   var commands = [], blobs = [], blobBytes = 0, frame = 0;
   var pictures = new Map();             // picture address -> bytes
@@ -300,13 +301,14 @@
   function flush(endOfFrame) {
     if (!commands.length) return;
     var open = linked && socket && socket.readyState === 1;
-    if (open && socket.bufferedAmount > MAX_QUEUED) {
+    var opening = linked && socket && socket.readyState === 0;
+    if ((open && socket.bufferedAmount > MAX_QUEUED) || (opening && earlyBytes > MAX_QUEUED)) {
       stats.dropped++;
       socket.close();              // the bridge cannot keep up: draw in the robot again
       unlink();
       return;
     }
-    if (open) {
+    if (open || opening) {
       var lengths = blobs.map(function (each) { return each.length; });
       var head = new TextEncoder().encode(JSON.stringify({ f: frame, e: endOfFrame ? 1 : 0, c: commands, b: lengths }));
       var message = new Uint8Array(4 + head.length + blobBytes);
@@ -314,7 +316,12 @@
       message.set(head, 4);
       var at = 4 + head.length;
       for (var i = 0; i < blobs.length; i++) { message.set(blobs[i], at); at += blobs[i].length; }
-      socket.send(message.buffer);
+      if (open) {
+        socket.send(message.buffer);
+      } else {
+        early.push(message.buffer);
+        earlyBytes += message.length;
+      }
       stats.frames++;
       stats.commands += commands.length;
       stats.bytes += message.length;
@@ -330,6 +337,8 @@
     linked = false;
     remote = false;
     link++;
+    early = [];
+    earlyBytes = 0;
     commands = [];
     blobs = [];
     blobBytes = 0;
@@ -339,7 +348,18 @@
     try { socket = new WebSocket(BRIDGE); } catch (error) { socket = null; }
     if (!socket) { setTimeout(connect, 2000); return; }
     socket.binaryType = 'arraybuffer';
-    socket.onopen = function () { link++; linked = true; };
+    // Followed from here on, not from the moment the connection opens: a page can make its
+    // context in its first script, before any event reaches it, and a context is followed
+    // from its beginning or never. What is recorded meanwhile waits in `early`.
+    link++;
+    linked = true;
+    var mine = socket;
+    socket.onopen = function () {
+      if (socket !== mine) return;
+      for (var i = 0; i < early.length; i++) socket.send(early[i]);
+      early = [];
+      earlyBytes = 0;
+    };
     socket.onmessage = function (event) {
       var message;
       try { message = JSON.parse(event.data); } catch (error) { return; }
