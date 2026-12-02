@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Where QEMU's host time goes.
 
-    tools/hostprof.py <profile> SECONDS [NAME] [--top N]
+    tools/hostprof.py <profile> SECONDS [NAME] [--top N] [--thread THREAD]
 
 Records the running emulator's QEMU process with perf (user-space samples, 999 a second), then
 prints, per QEMU thread (each virtual processor has one), how its samples divide into kinds
@@ -9,6 +9,8 @@ of work, and the top functions overall. The kinds: translated robot code; lookin
 translated blocks; address translation (refilling QEMU's TLB, walking the robot's page
 tables); interrupts, timers and devices; floating-point helpers; the rest. The samples are
 kept in data/robots/<profile>/run/perf-NAME.data; with SECONDS 0 that file is read again.
+With --thread (a name as printed, such as vcpu2) the top functions are that thread's alone:
+a thread of the robot that is busy all the time stays on one virtual processor.
 
 Needs perf (scripts/setup, tools/perf.sh) and our QEMU build, which has symbols.
 """
@@ -57,10 +59,13 @@ def kind_of(dso, symbol):
 
 
 def main():
-    argv, top = sys.argv[1:], 25
+    argv, top, only = sys.argv[1:], 25, None
     if '--top' in argv:
         top = int(argv[argv.index('--top') + 1])
         del argv[argv.index('--top'):argv.index('--top') + 2]
+    if '--thread' in argv:
+        only = argv[argv.index('--thread') + 1]
+        del argv[argv.index('--thread'):argv.index('--thread') + 2]
     args = argv
     machine = emulator.Emulator(image.load_profile(args[0]))
     seconds = int(args[1])
@@ -87,7 +92,8 @@ def main():
         kind = kind_of(dso, symbol)
         by_thread[threads.get(tid, str(tid))][kind] += 1
         by_thread['ALL'][kind] += 1
-        symbols[(kind, symbol if kind != 'translated code' else '(translated robot code)')] += 1
+        if only in (None, threads.get(tid, str(tid))):
+            symbols[(kind, symbol if kind != 'translated code' else '(translated robot code)')] += 1
         total += 1
     span = seconds or 1
     print(f'{total} samples; a thread that is busy all the time has {999 * span}')
@@ -103,9 +109,11 @@ def main():
         for kind in kinds:
             if counts[kind] / n >= 0.005:
                 print(f'   {100 * counts[kind] / n:5.1f}%  {kind}')
-    print('\ntop functions, share of all samples')
+    whose = 'all' if only is None else f"{only}'s"
+    print(f'\ntop functions, share of {whose} samples')
+    shown = sum(symbols.values()) or 1
     for (kind, symbol), count in symbols.most_common(top):
-        print(f'   {100 * count / total:5.1f}%  {symbol}   [{kind}]')
+        print(f'   {100 * count / shown:5.1f}%  {symbol}   [{kind}]')
 
 
 if __name__ == '__main__':
