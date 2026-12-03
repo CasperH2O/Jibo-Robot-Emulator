@@ -3,6 +3,11 @@
 // canvas of the same size with this machine's graphics processor.
 'use strict';
 
+// The kinds of binary argument a WebGL call takes. A batch names the kind; nothing else is
+// made from a name that came over the wire.
+const ARRAYS = new Map([Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array,
+                        Uint32Array, Float32Array, Float64Array, DataView].map((kind) => [kind.name, kind]));
+
 class Replayer {
   constructor(holder, onChange) {
     this.holder = holder;          // element the canvases go into
@@ -61,7 +66,10 @@ class Replayer {
               command[3][index] = { ready: image.naturalWidth ? image : null };
               resolve();
             };
-            image.src = address;
+            // A picture's address is one that holds the picture itself: this page fetches
+            // nothing from elsewhere on a skill's word.
+            if ('u' in value && !/^data:/i.test(String(address))) image.onerror();
+            else image.src = address;
           }));
         }
       });
@@ -107,7 +115,9 @@ class Replayer {
     }
     if ('b' in packed) {
       const piece = batch.pieces[packed.b];
-      return packed.t === 'ArrayBuffer' ? piece : new window[packed.t](piece);
+      if (packed.t === 'ArrayBuffer') return piece;
+      if (!ARRAYS.has(packed.t)) throw new Error('no array of the kind ' + packed.t);
+      return new (ARRAYS.get(packed.t))(piece);
     }
     return null;
   }

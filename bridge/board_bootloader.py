@@ -83,7 +83,6 @@ class Bootloader:
     def __init__(self, memory):
         self.memory = memory
         self.left = None
-        self.commands = {}  # command -> how often it was obeyed, for diagnostics
         self._buffer, self._out = bytearray(), bytearray()
         self._session = self._run()
 
@@ -131,12 +130,10 @@ class Bootloader:
                 self._out.append(NACK)
                 continue
             self._out.append(ACK)
-            done = yield from self._obey(command)
-            if done:
-                self.commands[command] = self.commands.get(command, 0) + 1
+            yield from self._obey(command)
 
     def _obey(self, command):
-        """Carry out one acknowledged command; False when it was refused part-way."""
+        """Carry out one acknowledged command, unless it has to be refused part-way."""
         out, memory = self._out, self.memory
         if command == GET:
             out += bytes((len(COMMANDS), VERSION, *COMMANDS, ACK))
@@ -147,7 +144,7 @@ class Bootloader:
         elif command == READ:
             address = yield from self._address()
             if address is None:
-                return False
+                return
             count, check = yield from self._take(2)
             try:
                 if count ^ check != 0xFF:
@@ -155,13 +152,13 @@ class Bootloader:
                 data = memory.read(address, count + 1)
             except ValueError:
                 out.append(NACK)
-                return False
+                return
             out.append(ACK)
             out += data
         elif command == WRITE:
             address = yield from self._address()
             if address is None:
-                return False
+                return
             count = (yield from self._take(1))[0]
             *data, check = yield from self._take(count + 2)
             try:
@@ -170,7 +167,7 @@ class Bootloader:
                 memory.write(address, bytes(data))
             except ValueError:
                 out.append(NACK)
-                return False
+                return
             out.append(ACK)
         elif command == EXTENDED_ERASE:
             count = int.from_bytes((yield from self._take(2)), 'big')
@@ -187,19 +184,19 @@ class Bootloader:
                 memory.erase(pages)
             except ValueError:
                 out.append(NACK)
-                return False
+                return
             out.append(ACK)
         elif command == GO:
             address = yield from self._address()  # there must be memory to jump into
             if address is None:
-                return False
+                return
             self.left = address
         elif command == WRITE_PROTECT:
             count = (yield from self._take(1))[0]
             *sectors, check = yield from self._take(count + 2)
             if _xor(sectors) ^ count != check:
                 out.append(NACK)
-                return False
+                return
             out.append(ACK)  # accepted, and not modelled: nothing is protected here
             self.left = 'reset'
         else:  # the protection commands: acknowledged a second time, then the chip resets
@@ -207,4 +204,3 @@ class Bootloader:
                 memory.erase()  # taking the read protection off wipes the flash
             out.append(ACK)
             self.left = 'reset'
-        return True

@@ -4,13 +4,15 @@ A browser may start showing the robot long after the skill set up its drawing. T
 to date, the bridge follows every call the skill makes (the batches of web/gl-robot.js) and
 keeps, for each context, the calls that still matter: the latest contents of each buffer and
 texture, each program with its shaders and uniform values, each setting's last value, what is
-bound where. A texture updated piece by piece keeps its full image and the last 32 pieces. `snapshot()` gives those back as one batch that rebuilds the context.
+bound where. A texture updated piece by piece keeps its full image and the last 32 pieces
+(a piece that a later one covers is dropped). `snapshot()` gives those back as one batch that
+rebuilds the context.
 
 Memory stays bounded by what the context holds, not by how long the skill has been drawing.
 Not kept: the pixels of off-screen drawing (a texture the skill rendered into earlier comes
 back empty until the skill renders into it again).
 
-A batch is a JSON header {f, e, c: commands, b: lengths of the binary pieces} and the pieces.
+A batch is a JSON header {c: commands, b: lengths of the binary pieces} and the pieces.
 A command is [context, extension or null, name, arguments, result id, extra]; arguments refer
 to objects as {"o": id} and to pieces as {"b": n} (typed arrays), {"f": n} (an encoded
 picture) or {"d": [w, h], "b": n} (pixels).
@@ -23,6 +25,9 @@ TEXTURE0, TEXTURE_2D, TEXTURE_CUBE_MAP = 0x84C0, 0x0DE1, 0x8513
 FRAMEBUFFER, RENDERBUFFER = 0x8D40, 0x8D41
 CUBE_FACES = range(0x8515, 0x851B)
 MAX_PARTIAL = 32  # partial updates of one texture level that are kept
+# How pixels are unpacked for a texture until the skill says otherwise (pixelStorei): the
+# alignments are 4, the colour space conversion is the browser's, everything else is off.
+PIXEL_STORE_DEFAULTS = {0x0CF5: 4, 0x0D05: 4, 0x9243: 0x9244}
 
 # Settings whose last call is what counts, per function name ...
 SETTINGS = {'blendColor', 'blendEquation', 'blendEquationSeparate', 'blendFunc', 'blendFuncSeparate',
@@ -48,7 +53,7 @@ def parse(message):
     return header, pieces
 
 
-def build(commands_with_pieces, frame=0):
+def build(commands_with_pieces):
     """A batch from [(command, its pieces)]: piece numbers in the commands count from 0 per
     command and are renumbered here."""
     commands, pieces = [], []
@@ -58,7 +63,7 @@ def build(commands_with_pieces, frame=0):
             command[3] = [_shifted(value, len(pieces)) for value in command[3]]
             pieces += own
         commands.append(command)
-    header = json.dumps({'f': frame, 'e': 1, 'c': commands, 'b': [len(piece) for piece in pieces]},
+    header = json.dumps({'c': commands, 'b': [len(piece) for piece in pieces]},
                         separators=(',', ':')).encode()
     return struct.pack('>I', len(header)) + header + b''.join(pieces)
 
@@ -87,6 +92,26 @@ def _own(command, pieces):
 
 def _id(value):
     return value.get('o') if isinstance(value, dict) else None
+
+
+def _extent(kept):
+    """What a partial texture update covers, from its own offset on: (width, height) when the
+    call gives them or carries pixels, else the picture it carries (its size is not known here)."""
+    command, own = kept
+    arguments = command[3]
+    if len(arguments) >= 8:  # ..., x, y, width, height, format, [type,] data
+        return tuple(arguments[4:6])
+    source = arguments[-1]
+    if isinstance(source, dict) and 'd' in source:
+        return tuple(source['d'])
+    return json.dumps(source, sort_keys=True), own
+
+
+def _covers(new, old):
+    """Whether one partial update leaves nothing of an earlier one at the same offset."""
+    if all(isinstance(side, (int, float)) for side in (*new, *old)):
+        return new[0] >= old[0] and new[1] >= old[1]
+    return new == old
 
 
 class Context:
@@ -172,8 +197,9 @@ class Context:
                     images[(first, arguments[1])] = [entry]
                 else:
                     parts = images.setdefault((first, arguments[1]), [])
-                    where = arguments[2:4]
-                    parts[:] = [old for old in parts if old[0][0][2] != name or old[0][0][3][2:4] != where]
+                    where, extent = arguments[2:4], _extent(kept)
+                    parts[:] = [old for old in parts if old[0][0][2] != name or old[0][0][3][2:4] != where
+                                or not _covers(extent, _extent(old[0]))]
                     parts.append(entry)
                     del parts[1:-MAX_PARTIAL]  # the full image, and the latest partial updates
         elif name in ('texParameteri', 'texParameterf'):
@@ -279,7 +305,8 @@ class Context:
         out += [thing['deleted'] for thing in self.objects.values() if 'deleted' in thing]
         for identifier, thing in self.objects.items():
             if thing['kind'] == 'Buffer' and 'bytes' in thing:
-                # With no vertex array bound, so that no vertex array's element binding changes.
+                # With no vertex array bound, so that only the default one's element binding
+                # changes; further down it gets the skill's own, if the skill ever set one there.
                 target = thing.get('target', ARRAY_BUFFER)
                 call('bindBuffer', target, ref(identifier))
                 out.append(([number, None, 'bufferData', [target, {'b': 0, 't': 'Uint8Array'}, thing['usage']]],
@@ -294,6 +321,12 @@ class Context:
             call('bindTexture', thing['target'], ref(identifier))
             for parts in thing.get('images', {}).values():
                 for kept, pixel_store in parts:
+                    # Unpacked as it was then: what the skill had not set yet was at its
+                    # default, whatever an image before this one in the snapshot has set.
+                    was_set = {command[3][0] for command, _pieces in pixel_store}
+                    for parameter in self.pixel_store:
+                        if parameter not in was_set:
+                            call('pixelStorei', parameter, PIXEL_STORE_DEFAULTS.get(parameter, 0))
                     out += pixel_store
                     out.append(kept)
             out += thing.get('parameters', {}).values()
@@ -361,11 +394,3 @@ class State:
         """One batch that brings a browser up to date, or None when there is nothing to draw."""
         commands = [each for context in self.contexts.values() for each in context.snapshot()]
         return build(commands) if commands else None
-
-    def size(self):
-        """Roughly how many bytes of binary pieces are being kept."""
-        total = 0
-        for context in self.contexts.values():
-            for kept in context.snapshot():
-                total += sum(len(piece) for piece in kept[1])
-        return total

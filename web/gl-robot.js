@@ -15,17 +15,18 @@
   if (window.__robotemuGL) return 'present';
   var BRIDGE = '%BRIDGE%';              // ws://<host as the robot sees it>:<port>/gl/robot
   var MAX_QUEUED = 48 << 20;            // bytes waiting to be sent before giving up on the bridge
-  var MAX_PICTURES = 64;                // encoded pictures remembered, to send each only once per set-up
+  var MAX_PICTURES = 64;                // encoded pictures remembered, to fetch each file only once
   var GL = window.WebGLRenderingContext;
   if (!GL) return 'no-webgl';
 
   var remote = false;                   // is a browser drawing for us?
   var socket = null;
+  var started = false;                  // has this document a WebGL context, and so a connection to keep?
   var linked = false;                   // is the bridge following our calls?
   var link = 0;                         // counts the connections to the bridge
   var early = [], earlyBytes = 0;       // messages made while the connection was still opening
   var nextContext = 1;
-  var commands = [], blobs = [], blobBytes = 0, frame = 0;
+  var commands = [], blobs = [], blobBytes = 0;
   var pictures = new Map();             // picture address -> bytes
   var stats = { frames: 0, commands: 0, bytes: 0, dropped: 0 };
   window.__robotemuGL = { stats: stats, remote: function () { return remote; } };
@@ -281,6 +282,9 @@
   }
 
   function adopt(canvas, gl) {
+    // The bridge keeps one connection, for the document that draws: one without WebGL (a
+    // frame in the skill's page, say) must not take it. So the first context connects.
+    if (!started) { started = true; connect(); }
     var context = { id: nextContext++, canvas: canvas, gl: gl, real: {} };
     gl.__robotemu = context;
     wrapAll(context, gl, GL.prototype, null);
@@ -298,7 +302,7 @@
   };
 
   // ---- to the bridge -----------------------------------------------------------------------
-  function flush(endOfFrame) {
+  function flush() {
     if (!commands.length) return;
     var open = linked && socket && socket.readyState === 1;
     var opening = linked && socket && socket.readyState === 0;
@@ -310,7 +314,7 @@
     }
     if (open || opening) {
       var lengths = blobs.map(function (each) { return each.length; });
-      var head = new TextEncoder().encode(JSON.stringify({ f: frame, e: endOfFrame ? 1 : 0, c: commands, b: lengths }));
+      var head = new TextEncoder().encode(JSON.stringify({ c: commands, b: lengths }));
       var message = new Uint8Array(4 + head.length + blobBytes);
       new DataView(message.buffer).setUint32(0, head.length);
       message.set(head, 4);
@@ -326,7 +330,6 @@
       stats.commands += commands.length;
       stats.bytes += message.length;
     }
-    frame++;
     commands = [];
     blobs = [];
     blobBytes = 0;
@@ -372,11 +375,10 @@
   var requestFrame = window.requestAnimationFrame;
   window.requestAnimationFrame = function (callback) {
     return requestFrame.call(window, function (time) {
-      try { callback(time); } finally { flush(true); }
+      try { callback(time); } finally { flush(); }
     });
   };
-  setInterval(function () { flush(false); }, 100);   // for drawing done outside animation frames
-  connect();
+  setInterval(flush, 100);   // for drawing done outside animation frames
   // For the bridge: did this get here before the page could have made a WebGL context?
   // A page whose own scripts have begun may have one that was never seen being made, on a
   // canvas it has yet to put in the document.

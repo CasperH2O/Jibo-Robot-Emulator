@@ -134,9 +134,7 @@ class Forwarder:
                 data = ws.frame(payload)
                 for browser in list(self.browsers):
                     if browser.transport.get_write_buffer_size() > MAX_WAITING:
-                        self.counts['browsers_dropped'] += 1
-                        browser.close()  # it cannot keep up; its page connects again
-                        self.browsers.discard(browser)
+                        self._drop(browser)
                     else:
                         browser.write(data)
         except (OSError, asyncio.IncompleteReadError, ValueError):
@@ -147,6 +145,15 @@ class Forwarder:
                 self.held = gl_state.State()
                 self._tell_browsers({'robot': False})
             writer.close()
+
+    def _drop(self, browser):
+        """Leave a browser that cannot keep up; its page connects again when it can."""
+        self.counts['browsers_dropped'] += 1
+        # Not close(): that waits for what is waiting to be sent, which this browser is not taking.
+        browser.transport.abort()
+        self.browsers.discard(browser)
+        if not self.browsers:
+            self._tell_robot({'remote': False})
 
     async def serve_browser(self, reader, writer):
         """A browser showing the robot: it carries the calls out."""

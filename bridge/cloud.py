@@ -19,8 +19,10 @@ import datetime
 import hashlib
 import hmac
 import ssl
-import sys
 import urllib.parse
+
+from .log import Repeating
+from .log import log as bridge_log
 
 ALGORITHM = 'AWS4-HMAC-SHA256'
 LIMIT = 1 << 16  # the most header bytes a request may have
@@ -28,7 +30,7 @@ CONNECT = 5  # seconds a server gets to accept a connection
 
 
 def log(text):
-    print('cloud: ' + text, file=sys.stderr, flush=True)
+    bridge_log('cloud: ' + text)
 
 
 def _hmac(key, text):
@@ -111,6 +113,8 @@ class Gateway:
         self.counts = {'requests': 0, 'streams': 0, 'redated': 0, 'not_reproduced': 0, 'unknown_host': 0,
                        'unreachable': 0}
         self.warned = False
+        # A robot asks again and again while a server is away: say so now and then, not each time.
+        self.failing = Repeating()
 
     def state(self):
         return {'routes': {name: f'http://{host}:{port}' for name, (host, port) in self.routes.items()},
@@ -141,7 +145,7 @@ class Gateway:
         self.counts['requests'] += 1
         if name not in self.routes:
             self.counts['unknown_host'] += 1
-            log(f'no server is given for the host name {name!r} ({method} {target})')
+            self.failing.log(name, f'cloud: no server is given for the host name {name!r} ({method} {target})')
             await self._refuse(writer, '502 Bad Gateway', f"robot-emulator: the profile's cloud.hosts has no {name}")
             return
         upgrade = 'upgrade' in headers.get('connection', '').lower()
@@ -176,7 +180,8 @@ class Gateway:
             upstream_reader, upstream_writer = await asyncio.wait_for(asyncio.open_connection(host, port), CONNECT)
         except OSError as error:
             self.counts['unreachable'] += 1
-            log(f'{name}: nothing answers at {host}:{port} ({str(error) or f"no connection in {CONNECT} s"})')
+            self.failing.log((host, port), f'cloud: {name}: nothing answers at {host}:{port} '
+                                           f'({str(error) or f"no connection in {CONNECT} s"})')
             await self._refuse(writer, '502 Bad Gateway', f'robot-emulator: nothing answers at {host}:{port} for {name}')
             return
         if upgrade:

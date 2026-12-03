@@ -25,13 +25,12 @@
   .note { color: var(--quiet); }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
   #screen-wrap { position: relative; background: var(--screen-edge); border-radius: 8px; overflow: hidden;
-                 aspect-ratio: 16 / 9; display: grid; place-items: center; }
+                 aspect-ratio: 16 / 9; display: grid; place-items: center;
+                 cursor: pointer; touch-action: none; user-select: none; }
   #screen { width: 100%; height: 100%; object-fit: contain; display: block; cursor: pointer;
             touch-action: none; user-select: none; -webkit-user-drag: none; }
   #screen-off { position: absolute; color: #8b96a8; text-align: center; padding: 12px; }
-  #screen-wrap { cursor: pointer; touch-action: none; user-select: none; }
-  #gl { position: absolute; inset: 0; pointer-events: none; }
-  #gl { background: #000; }
+  #gl { position: absolute; inset: 0; pointer-events: none; background: #000; }
   #gl canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
   /* While 3D graphics are drawn here, the robot's own screen still has everything else on the
      skill's page (text, pictures). It goes on top, and its black lets the 3D picture through. */
@@ -345,18 +344,21 @@ $('power').addEventListener('click', async () => {
 
 // Sound. The robot's speaker arrives as 48 kHz stereo 16-bit, at the robot's (slowed) pace.
 // Each stretch of sound is collected until the robot has been quiet for a moment, then played.
-const RATE = 48000, QUIET = 300, PAUSE = 0.35 * RATE;
-let audio = null, position = -1, phrase = [], quietRun = 0, playAt = 0;
+// Sound that goes on without a pause (music) is played in pieces of LONGEST, so that it is
+// heard at all and what is collected stays small.
+const RATE = 48000, QUIET = 300, PAUSE = 0.35 * RATE, LONGEST = 15 * RATE;
+let audio = null, position = -1, phrase = [], collected = 0, quietRun = 0, playAt = 0, asking = false;
 
 function playPhrase() {
   const length = phrase.reduce((sum, part) => sum + part.length, 0) / 2;
   if (length > 0.1 * RATE) {
     const buffer = audio.createBuffer(2, length, RATE);
+    const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
     let at = 0;
     for (const part of phrase) {
       for (let i = 0; i < part.length; i += 2, at++) {
-        buffer.getChannelData(0)[at] = part[i] / 32768;
-        buffer.getChannelData(1)[at] = part[i + 1] / 32768;
+        left[at] = part[i] / 32768;
+        right[at] = part[i + 1] / 32768;
       }
     }
     const source = audio.createBufferSource();
@@ -367,10 +369,18 @@ function playPhrase() {
     playAt += buffer.duration;
   }
   phrase = [];
+  collected = 0;
+}
+
+function collect(samples) {
+  phrase.push(samples);
+  collected += samples.length / 2;
+  if (collected >= LONGEST) playPhrase();
 }
 
 async function refreshSpeaker() {
-  if (!audio) return;
+  if (!audio || asking) return;   // one request at a time: two would fetch the same sound twice
+  asking = true;
   try {
     const reply = await fetch('/speaker?from=' + position, {cache: 'no-store'});
     const samples = new Int16Array(await reply.arrayBuffer());
@@ -378,12 +388,13 @@ async function refreshSpeaker() {
     if (!samples.length) return;
     let loud = false;
     for (let i = 0; i < samples.length; i += 16) if (Math.abs(samples[i]) > QUIET) { loud = true; break; }
-    if (loud) { phrase.push(samples); quietRun = 0; }
+    if (loud) { quietRun = 0; collect(samples); }
     else if (phrase.length) {
       quietRun += samples.length / 2;
-      if (quietRun >= PAUSE) playPhrase(); else phrase.push(samples);
+      if (quietRun >= PAUSE) playPhrase(); else collect(samples);
     }
   } catch (error) { /* the bridge is away; the state line says so */ }
+  finally { asking = false; }
 }
 
 // Microphone: recorded while the button is held, then sent as 16 kHz mono 16-bit.

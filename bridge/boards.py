@@ -67,14 +67,13 @@ class Motor:
         self.index_count = 0
 
     def set(self, mode, command, now):
-        """Take a motor command; returns False when the board ignores it."""
+        """Take a motor command. One that needs a known position is ignored before indexing."""
         if mode in (POS_VEL, TRAJ) and not self.index_count:
-            self.mode, self.command, self.deadline = IDLE, {}, None  # needs a known position
-            return False
+            self.mode, self.command, self.deadline = IDLE, {}, None
+            return
         self.mode, self.command, self.timed_out = mode, command, False
         timeout = command.get('timeout', 0)
         self.deadline = now + timeout / 1000 if timeout else None
-        return True
 
     @property
     def turns(self):

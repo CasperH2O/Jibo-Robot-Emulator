@@ -37,6 +37,8 @@ MIC_NOISE = 30         # the microphones' noise, in steps of the 16-bit scale (R
 MIC_NOISE_SECONDS = 8  # made once; played from a new place each time round
 MIC_CHUNK = 1920       # bytes per request line: 120 frames, 7.5 ms of the robot's time
 MIC_LATE = 0.15        # seconds of the robot's time we may fall behind and still catch up
+MIC_QUEUE = 120        # seconds of sound that may wait for the microphones; more is refused
+
 
 class Audio:
     def __init__(self, agent, timescale):
@@ -94,14 +96,23 @@ class Audio:
             samples.byteswap()
         self._noise, self._noise_at = samples.tobytes(), 0
 
+    def queued_seconds(self):
+        """How much sound is waiting for the microphones, in seconds of the robot's time."""
+        return len(self.heard) / (MIC_RATE * MIC_CHANNELS * 2)
+
     def hear(self, mono):
-        """Queue 16 kHz 16-bit mono sound for the robot's microphones."""
+        """Queue 16 kHz 16-bit mono sound for the robot's microphones; False when that would
+        be more than MIC_QUEUE waiting. The robot takes sound at its own pace, so a client
+        that sends faster than that for long would have it wait ever longer."""
         mono = mono[:len(mono) - len(mono) % 2]
+        if self.queued_seconds() + len(mono) / (MIC_RATE * 2) > MIC_QUEUE:
+            return False
         frames = bytearray(len(mono) * MIC_CHANNELS)
         for channel in range(MICROPHONES):
             frames[2 * channel::2 * MIC_CHANNELS] = mono[0::2]
             frames[2 * channel + 1::2 * MIC_CHANNELS] = mono[1::2]
         self.heard += frames
+        return True
 
     def _next_frames(self):
         """The next MIC_CHUNK bytes for the microphones: their noise, and on it what is queued."""

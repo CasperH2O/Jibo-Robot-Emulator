@@ -67,7 +67,7 @@ async def read_message(read_exactly, pong=None):
             length, = struct.unpack('>H', await read_exactly(2))
         elif length == 127:
             length, = struct.unpack('>Q', await read_exactly(8))
-        if length > LIMIT:
+        if length + sum(len(part) for part in parts) > LIMIT:
             raise ValueError('WebSocket message too large')
         mask = await read_exactly(4) if second & 0x80 else None
         payload = await read_exactly(length) if length else b''
