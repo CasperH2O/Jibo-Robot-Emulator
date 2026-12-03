@@ -5,12 +5,10 @@ emulator's disk, applies the change below, and hands the result to vhw/init.c, w
 the original file inside the running robot. docs/DEVIATIONS.md lists each override and why.
 """
 import json
-import subprocess
 
-from . import cloud, disk
+from . import cloud, disk, ext
 from .paths import SYSTEM
 
-TOOLS = '/usr/sbin:/sbin:/usr/bin:/bin'
 # At time scale 1 the emulated processors are several times slower than the robot's, and the
 # system manager must give a service that many times longer to report that it has started.
 REAL_TIME_PATIENCE = 12
@@ -131,18 +129,18 @@ WORK_LIST = ('var', '/jibo/ota.json')  # the updater's list of updates, and how 
 
 
 def read(profile, partition, path, missing_ok=False):
-    """A file's content from one partition of the emulator's disk (the emulator must be stopped)."""
+    """A file's content from one partition of the emulator's disk (the emulator must be stopped); None,
+    if that is allowed, when the partition has no such file."""
     target = disk.vm_dir(profile)
     layout = json.loads((target / 'disk.json').read_text())['partitions']
     start = next(part['start'] for part in layout if part['name'] == partition)
-    result = subprocess.run(['debugfs', '-R', f'cat {path}', f"{target / 'disk.img'}?offset={start}"],
-                            env={'PATH': TOOLS}, capture_output=True)
-    if result.returncode or not result.stdout:
-        if missing_ok:
-            return None
-        raise SystemExit(f'Cannot read {path} from the {partition} partition: '
-                         + result.stderr.decode(errors='replace')[-300:])
-    return result.stdout
+    try:
+        content = ext.cat(target / 'disk.img', path, start)
+    except OSError as error:
+        raise SystemExit(f'Cannot read {path} from the {partition} partition: {error}') from None
+    if content is None and not missing_ok:
+        raise SystemExit(f'Cannot read {path} from the {partition} partition: it has no such file')
+    return content
 
 
 def read_robot(profile, path, missing_ok=False, root='rootfsA'):
@@ -176,7 +174,7 @@ def build(profile, timescale, root='rootfsA'):
         if content is not None:
             files[target] = content
     # The certificate authority of this emulator's cloud gateway, added to the robot's trust files.
-    files.update(cloud.trust(profile, lambda path: read_robot(profile, path, root=root)))
+    files.update(cloud.trust(profile, lambda path: read_robot(profile, path, missing_ok=True, root=root)))
     return _allowed(files, profile)
 
 

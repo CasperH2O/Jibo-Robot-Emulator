@@ -4,21 +4,28 @@
     scripts/publication-check [--tree]
 
 Reads every file git tracks, as it is in your working tree, and, unless --tree is given, every
-version of every file and every commit message in the history: the history is published with
-the repository. It fails on
+version of every file, every commit message, the names of the branches and tags and what a tag
+says: the history is published with the repository. Names are read like contents: those of
+files, branches and tags. The names and addresses of the people in the commits are searched for
+keys and for a robot's values, and printed for you to read: they are published too. It fails on
 - a file that is not text, or a large one: robot software, recordings, pictures and archives
   are fetched or made on your machine and never committed;
 - a file named like a key or a robot's state;
 - a private key, a cloud key or an access token;
 - a path into somebody's home directory, and this machine's user name;
-- kernel code without its licence line, and a link in a document that leads nowhere.
+- kernel code, a kernel patch or a QEMU patch without its licence line, and a link in a
+  document that leads nowhere.
 
 On your own machine it also looks for what only your machine knows:
 - a robot you imported: its name, serial number, processor id, Wi-Fi address, network name
-  and password (read from the images under data/images), and the cloud keys of your virtual
-  robots (data/robots/*/cloud/credentials.json);
+  and password (read from the images under data/images; an image that cannot be read is a
+  failure), and the cloud keys of your virtual robots (the file each profile names, and
+  data/robots/*/cloud/credentials.json);
 - every line of data/private-words.txt, if you keep one: words that must never appear here,
   whatever the reason, one per line (case does not matter; lines starting with # are skipped).
+A value of fewer than six characters cannot be told from ordinary text and is not looked for;
+the check says which kinds it left out. Put such a word in data/private-words.txt if it must
+be looked for all the same.
 
 A finding gives the place and the kind, never the text that was found.
 
@@ -42,10 +49,20 @@ SECRETS = [
     ('a cloud key', re.compile(r'"secretAccessKey"\s*:\s*"[A-Za-z0-9/+=]{20,}"')),
     ('an access token', re.compile(r'\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,}|sk-[A-Za-z0-9_-]{32,})')),
 ]
+# Where code under a licence of its own lives, and the line each file there carries: a patch as
+# a line of its description, a source file behind its comment sign.
+LICENCE_LINES = (('kernel/stubs/', 'SPDX-License-Identifier: GPL-2.0', r'(?://|#|/\*) ?'),
+                 ('kernel/patches/', 'SPDX-License-Identifier: GPL-2.0', ''),
+                 ('qemu/patches/', 'SPDX-License-Identifier: GPL-2.0-or-later', ''))
+TOOLS = '/usr/sbin:/sbin:/usr/bin:/bin'  # debugfs is not on every user's PATH
+SHORTEST = 6  # a shorter value cannot be told from ordinary text
+USER = "this machine's user name"
+LISTED = 'line'  # how a word of data/private-words.txt is described: "line N of ..."
 HOME = re.compile(r'(?:/home/|/Users/|[A-Za-z]:\\+Users\\+)([A-Za-z0-9._-]+)')
 ANYONE = {'user', 'username', 'you', 'me', 'name', 'runner', 'root', 'ubuntu', 'admin', 'jibo', 'shared', 'public'}
 MADE_UP = {'vm0000000001', '0000000000000001', '02:00:00:00:00:01'}  # the virtual robot's own identity
 LINK = re.compile(r'\[[^\]]*\]\(([^)\s]+)\)')
+READ = 'what only this machine knows could be read'
 found = {}  # kind of check -> the places
 
 
@@ -60,60 +77,96 @@ def note(check, place, what):
 # What only this machine knows
 
 def in_image(image, path):
-    result = subprocess.run(['debugfs', '-R', f'cat {path}', str(image)], capture_output=True, text=True, errors='replace')
-    return result.stdout if result.returncode == 0 else ''
+    """A file's text from a partition image, '' when it has none; None when the image cannot
+    be read at all."""
+    try:
+        result = subprocess.run(['debugfs', '-R', f'cat {path}', str(image)], env={'PATH': TOOLS},
+                                capture_output=True, text=True, errors='replace')
+    except OSError:  # no debugfs here
+        return None
+    said = result.stderr.split('\n', 1)[-1].strip()  # after the line with debugfs's version
+    if result.returncode or (said and 'File not found' not in said):
+        return None
+    return result.stdout
+
+
+def credential_files():
+    """The files that hold cloud keys of virtual robots: the one each profile names, and the usual place."""
+    files = set(DATA.glob('robots/*/cloud/credentials.json'))
+    for profile in sorted((REPO / 'profiles').glob('*.json')):
+        try:
+            settings = json.loads(profile.read_text())
+            files.add(DATA / 'robots' / settings['name'] / settings['cloud']['credentials'])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return sorted(path for path in files if path.is_file())
 
 
 def local_words():
-    """The words to look for, as (word in lower case, what it is), and what was read for them."""
-    words, sources = {}, []
+    """The words to look for, as {word in lower case: what it is}; what was read for them; the
+    kinds of value that are too short to look for; and the images that could not be read."""
+    words, sources, short, unread = {}, [], set(), []
 
     def add(word, what):
         word = str(word).strip().lower()
-        if len(word) >= 6 and word not in MADE_UP and not word.startswith('robot-emu-'):
+        if word in MADE_UP or word.startswith('robot-emu-') or not word:
+            return
+        if len(word) < SHORTEST:
+            short.add(what)
+        else:
             words.setdefault(word, what)
 
     for image in sorted(DATA.glob('images/*/var.img')):
         robot = f'the robot of image "{image.parent.name}"'
+        told, host, wifi = (in_image(image, path) for path in ('/jibo/identity.json', '/etc/hostname', '/etc/wpa_supplicant.conf'))
         try:
-            identity = json.loads(in_image(image, '/jibo/identity.json') or '{}')
+            identity = json.loads(told or '{}')
         except ValueError:
             identity = {}
+        if None in (told, host, wifi) or not isinstance(identity, dict) or not (identity or host.strip()):
+            unread.append(image.parent.name)  # a robot is there, and who it is stays unknown
+            continue
         for key, value in identity.items():
             add(value, f'{robot}: its {key}')
-        add(in_image(image, '/etc/hostname'), f'{robot}: its host name')
-        for key, value in re.findall(r'^\s*(ssid|psk)\s*=\s*"?([^"\n]+)"?\s*$', in_image(image, '/etc/wpa_supplicant.conf'), re.M):
+        add(host, f'{robot}: its host name')
+        for key, value in re.findall(r'^\s*(ssid|psk)\s*=\s*"?([^"\n]+)"?\s*$', wifi, re.M):
             add(value, f'{robot}: its network {"name" if key == "ssid" else "password"}')
-        if identity:
-            sources.append(f'image {image.parent.name}')
-    for keys in sorted(DATA.glob('robots/*/cloud/credentials.json')):
+        sources.append(f'image {image.parent.name}')
+    for keys in credential_files():
+        robot = keys.relative_to(DATA / 'robots').parts[0]
         try:
             given = json.loads(keys.read_text())
         except (OSError, ValueError):
+            unread.append(f'the cloud keys of {robot}')
             continue
         for key in ('accessKeyId', 'secretAccessKey'):
-            add(given.get(key, ''), f'the cloud keys of virtual robot "{keys.parts[-3]}": {key}')
-        sources.append(f'keys of {keys.parts[-3]}')
+            add(given.get(key, '') if isinstance(given, dict) else '', f'the cloud keys of virtual robot "{robot}": {key}')
+        sources.append(f'keys of {robot}')
     listed = DATA / 'private-words.txt'
     if listed.exists():
         for number, line in enumerate(listed.read_text().splitlines(), 1):
             if line.strip() and not line.lstrip().startswith('#'):
-                words.setdefault(line.strip().lower(), f'line {number} of data/private-words.txt')
+                words.setdefault(line.strip().lower(), f'{LISTED} {number} of data/private-words.txt')
         sources.append('data/private-words.txt')
     try:
         user = getpass.getuser().lower()
     except (KeyError, OSError):  # a machine that does not know who runs this
         user = ''
     if user not in ANYONE and len(user) >= 5:
-        words.setdefault(user, "this machine's user name")
-    return words, sources
+        words.setdefault(user, USER)
+        sources.append('the user name')
+    elif user not in ANYONE:
+        short.add(USER)
+    return words, sources, sorted(short), unread
 
 
 # What is read
 
 def tracked():
-    """(path, blob id) of every file git tracks, as it is in the working tree now."""
-    paths = [path for path in git('ls-files', '-z').split('\0') if path and (REPO / path).is_file()]
+    """(path, blob id) of every file git tracks, and of every new file it would take with
+    `git add` (a file is checked before its first commit), as it is in the working tree now."""
+    listed = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0')
+    paths = [path for path in listed if path and (REPO / path).is_file()]
     ids = subprocess.run(['git', '-C', str(REPO), 'hash-object', '--stdin-paths'], input='\n'.join(paths) + '\n',
                          check=True, capture_output=True, text=True).stdout.split()
     return zip(paths, ids)
@@ -121,17 +174,29 @@ def tracked():
 
 def history():
     """Every file version any commit introduced, as blob id -> (path, commit), oldest first."""
-    seen, commit = {}, None
-    for line in git('log', '--all', '--reverse', '--root', '-m', '--raw', '--no-abbrev', '--no-renames',
-                    '--format=commit %H').splitlines():
-        if line.startswith('commit '):
-            commit = line.split()[1]
-        elif line.startswith(':'):
-            meta, path = line.split('\t', 1)
-            blob = meta.split()[3]
-            if set(blob) != {'0'} and meta.split()[1] != '160000':
-                seen.setdefault(blob, (path, commit[:7]))
+    seen, commit, meta = {}, None, None
+    # -z: paths as they are, each entry and each path ended by a zero byte
+    for word in git('log', '--all', '--reverse', '--root', '-m', '--raw', '--no-abbrev', '--no-renames', '-z',
+                    '--format=commit %H').split('\0'):
+        word = word.lstrip('\n')
+        if meta:
+            blob, mode, meta = meta.split()[3], meta.split()[1], None
+            if set(blob) != {'0'} and mode != '160000':
+                seen.setdefault(blob, (word, commit[:7]))
+        elif word.startswith('commit '):
+            commit = word.split()[1]
+        elif word.startswith(':'):
+            meta = word
     return seen
+
+
+def refs():
+    """(name, what a tag says or '') of every branch and tag."""
+    listed = git('for-each-ref', '--format=%(refname)%00%(objecttype)%00%(contents)%01').split('\x01')
+    for entry in listed:
+        if entry.strip('\n'):
+            name, kind, said = entry.strip('\n').split('\0', 2)
+            yield name, said if kind == 'tag' else ''
 
 
 def contents(blobs):
@@ -149,23 +214,32 @@ def contents(blobs):
 
 # The checks
 
+def check_line(place, line, words):
+    """Secrets, home directories and local words in one line of text, or in a name."""
+    for what, pattern in SECRETS:
+        if pattern.search(line):
+            note('no keys or tokens', place, what)
+    for match in HOME.finditer(line):
+        if match.group(1).lower() not in ANYONE:
+            note('no home directories', place, "a path into somebody's home directory")
+    lowered = line.lower()
+    for word, what in words.items():
+        if word in lowered:
+            note('nothing only this machine knows', place, what)
+
+
 def check_text(place, text, words):
-    """Secrets, home directories and local words in a text; place is a file or a commit."""
+    """The same in a text; place is a file or a commit."""
     for number, line in enumerate(text.splitlines(), 1):
-        for what, pattern in SECRETS:
-            if pattern.search(line):
-                note('no keys or tokens', f'{place}:{number}', what)
-        for match in HOME.finditer(line):
-            if match.group(1).lower() not in ANYONE:
-                note('no home directories', f'{place}:{number}', "a path into somebody's home directory")
-        if words:
-            lowered = line.lower()
-            for word, what in words.items():
-                if word in lowered:
-                    note('nothing only this machine knows', f'{place}:{number}', what)
+        check_line(f'{place}:{number}', line, words)
 
 
-def check_file(place, path, data, words):
+def check_file(path, data, words, shown, elsewhere):
+    """A file's name and content; a finding gives the file as `shown`. A name that itself
+    holds something is not printed: `elsewhere` then says where to find the file."""
+    before = sum(map(len, found.values()))
+    check_line(f'the name of {elsewhere}', path, words)
+    place = shown if sum(map(len, found.values())) == before else elsewhere
     if STATE_NAMES.search(path):
         note('no keys or robot state by name', place, 'named like a key or a robot\'s state')
     if len(data) > LARGEST:
@@ -189,12 +263,17 @@ def anchors(text):
     return result
 
 
+LICENSED = 'code under a licence of its own carries its licence line'
+
+
 def check_tree(files):
     for path in files:
-        if path.startswith('kernel/stubs/') and 'SPDX-License-Identifier: GPL-2.0' not in (REPO / path).read_text():
-            note('kernel code carries its licence line', path, 'no SPDX line')
+        for where, line, sign in LICENCE_LINES:
+            wanted = re.compile(rf'^{sign}{re.escape(line)}(?: \*/)?$', re.M)
+            if path.startswith(where) and not wanted.search((REPO / path).read_text(errors='replace')):
+                note(LICENSED, path, f'no line "{line}"')
     if not (REPO / 'LICENSE').exists():
-        note('kernel code carries its licence line', 'LICENSE', 'missing')
+        note(LICENSED, 'LICENSE', 'missing')
     documents = {path: (REPO / path).read_text() for path in files if path.endswith('.md')}
     for path, text in documents.items():
         prose = re.sub(r'```.*?```', '', text, flags=re.S)
@@ -217,29 +296,44 @@ def check_tree(files):
 
 def main():
     whole = '--tree' not in sys.argv[1:]
-    words, sources = local_words()
+    words, sources, short, unread = local_words()
+    for image in unread:
+        note(READ, f'data: {image}', 'its robot\'s identity or keys could not be read, so they were not looked for')
     files = dict(tracked())
-    for path in files:
-        check_file(path, path, (REPO / path).read_bytes(), words)
+    for number, path in enumerate(files, 1):
+        check_file(path, (REPO / path).read_bytes(), words, path, f'file number {number} of git ls-files')
     check_tree(list(files))
     commits = []
     if whole:
         if git('rev-parse', '--is-shallow-repository').strip() == 'true':
             note('the whole history was read', 'this checkout', 'has only part of the history (fetch all of it, or give --tree)')
-        current = set(files.values())
-        old = {blob: where for blob, where in history().items() if blob not in current}
+        current, past = set(files.values()), history()
+        old = {blob: where for blob, where in past.items() if blob not in current}
         for blob, data in contents(old):
             path, commit = old[blob]
-            check_file(f'{path} as of commit {commit}', path, data, words)
+            check_file(path, data, words, f'{path} as of commit {commit}', f'a file of commit {commit}')
+        for blob, (path, commit) in past.items():  # a file that is the same today, under an earlier name
+            if blob in current and path not in files:
+                check_line(f'the name of a file of commit {commit}', path, words)
         commits = git('log', '--all', '--format=%h%x00%an <%ae>%x00%cn <%ce>%x00%B%x01').split('\x01')
+        # People sign with their own name, which may well be their user name or a word of their
+        # list: the names are printed below to be read, and searched only for a robot's values.
+        others = {word: what for word, what in words.items() if what != USER and not what.startswith(LISTED)}
         for entry in commits:
             if entry.strip():
-                commit, _author, _committer, message = entry.strip('\n').split('\0', 3)
+                commit, author, committer, message = entry.strip('\n').split('\0', 3)
                 check_text(f'the message of commit {commit}', message, words)
+                for person in {author, committer}:
+                    check_line(f'the author or committer of commit {commit}', person, others)
+        for number, (name, said) in enumerate(refs(), 1):
+            check_line(f'a branch or tag name (number {number} of git for-each-ref)', name, words)
+            check_text(f'what tag number {number} of git for-each-ref says', said, words)
     checks = ['only text, and no large files', 'no keys or robot state by name', 'no keys or tokens', 'no home directories',
-              'kernel code carries its licence line', 'links in documents lead somewhere']
+              LICENSED, 'links in documents lead somewhere']
     if whole:
         checks.append('the whole history was read')
+    if unread:
+        checks.append(READ)
     for check in checks:
         places = found.get(check, [])
         print(f"{'FAIL' if places else 'PASS'}  {check}", flush=True)
@@ -248,11 +342,13 @@ def main():
     check = 'nothing only this machine knows'
     if words:
         places = found.get(check, [])
-        print(f"{'FAIL' if places else 'PASS'}  {check}  ({len(words)} words, from: {', '.join(sources) or 'the user name'})")
+        print(f"{'FAIL' if places else 'PASS'}  {check}  ({len(words)} words, from: {', '.join(sources)})")
         for place in places:
             print(f'        {place}')
     else:
         print(f'SKIP  {check}  (no robot, keys or word list under data/)')
+    if short:
+        print(f'NOTE  too short to look for (under {SHORTEST} characters), so not looked for: ' + '; '.join(short))
     if whole:
         people = sorted({part for entry in commits if entry.strip() for part in entry.strip('\n').split('\0')[1:3]})
         print(f"NOTE  read {len(files)} files, {len(commits) - 1} commits and every earlier version of a file")

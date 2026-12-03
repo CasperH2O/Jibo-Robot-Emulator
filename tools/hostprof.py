@@ -8,14 +8,14 @@ prints, per QEMU thread (each virtual processor has one), how its samples divide
 of work, and the top functions overall. The kinds: translated robot code; looking up
 translated blocks; address translation (refilling QEMU's TLB, walking the robot's page
 tables); interrupts, timers and devices; floating-point helpers; the rest. The samples are
-kept in data/robots/<profile>/run/perf-NAME.data; with SECONDS 0 that file is read again.
+kept in data/robots/<profile>/run/perf-NAME.data; with SECONDS 0 that file is read again (the
+virtual processors' threads then have their names only while the same robot still runs).
 With --thread (a name as printed, such as vcpu2) the top functions are that thread's alone:
 a thread of the robot that is busy all the time stays on one virtual processor.
 
 Needs perf (scripts/setup, tools/perf.sh) and our QEMU build, which has symbols.
 """
 import collections
-import json
 import re
 import subprocess
 import sys
@@ -70,11 +70,14 @@ def main():
     machine = emulator.Emulator(image.load_profile(args[0]))
     seconds = int(args[1])
     data = str(machine.run / f"perf-{args[2] if len(args) > 2 else 'rest'}.data")
-    pid = json.loads((machine.run / 'launch.json').read_text())['pid']
-    threads = {int(task.name): (task / 'comm').read_text().strip() for task in Path(f'/proc/{pid}/task').iterdir()}
-    for cpu in machine.qmp('query-cpus-fast'):
-        threads[cpu['thread-id']] = f"vcpu{cpu['cpu-index']}"
-    threads[pid] = 'main loop'
+    pid, threads = machine.pid(), {}
+    if seconds and not pid:
+        raise SystemExit(f'{machine.name} is not running (scripts/emu {machine.name} start)')
+    if pid:
+        threads = {int(task.name): (task / 'comm').read_text().strip() for task in Path(f'/proc/{pid}/task').iterdir()}
+        for cpu in machine.qmp('query-cpus-fast'):
+            threads[cpu['thread-id']] = f"vcpu{cpu['cpu-index']}"
+        threads[pid] = 'main loop'
     if seconds:
         subprocess.run([PERF, 'record', '-e', 'cpu-clock', '-F', '999', '-p', str(pid), '-o', data, '--', 'sleep',
                         str(seconds)], check=True, capture_output=True)

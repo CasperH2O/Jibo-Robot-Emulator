@@ -36,7 +36,7 @@ def hosts(profile):
     for name, url in profile.get('cloud', {}).get('hosts', {}).items():
         scheme, _, rest = url.partition('://')
         address, _, port = rest.rstrip('/').partition(':')
-        if scheme != 'http' or not address or '/' in address + port:
+        if scheme != 'http' or not address or '/' in address + port or not (port or '80').isdigit():
             raise SystemExit(f'cloud.hosts: {name} must map to http://host[:port], not {url!r}')
         routes[name.lower()] = (address, int(port or 80))
     return routes
@@ -47,7 +47,10 @@ def directory(profile):
 
 
 def _openssl(*arguments, cwd):
-    result = subprocess.run(['openssl', *arguments], cwd=cwd, env=OPENSSL_ENV, capture_output=True, text=True)
+    try:
+        result = subprocess.run(['openssl', *arguments], cwd=cwd, env=OPENSSL_ENV, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise SystemExit('A profile that maps cloud host names needs openssl on this machine.') from None
     if result.returncode:
         raise SystemExit('openssl ' + arguments[0] + ' failed: ' + result.stderr[-400:])
 
@@ -98,13 +101,20 @@ def credentials(profile):
 
 
 def trust(profile, read):
-    """{trust file on the robot: its content with this emulator's authority appended}."""
+    """{trust file on the robot: its content with this emulator's authority appended}. `read`
+    returns a file's content, or None for one the robot does not have (any more): an update
+    or a removed skill can take a listed file away, and that must not keep the robot from starting."""
     routes = hosts(profile)
     if not routes:
         return {}
-    certificate = authority(profile)
-    return {path: read(path).rstrip(b'\n') + b'\n' + certificate.encode()
-            for path in profile.get('cloud', {}).get('trust', [])}
+    certificate, files = authority(profile), {}
+    for path in profile.get('cloud', {}).get('trust', []):
+        content = read(path)
+        if content is None:
+            print(f'  note: the robot has no {path}; this trust file of the profile is left out', flush=True)
+        else:
+            files[path] = content.rstrip(b'\n') + b'\n' + certificate.encode()
+    return files
 
 
 def state(profile, read):

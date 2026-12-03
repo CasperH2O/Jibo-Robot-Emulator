@@ -1,9 +1,11 @@
 #!/bin/sh
 # Collect hardware-facing facts from a real robot, to model its virtual hardware on.
 #
-# Read-only: it only lists and reads. It prints no credentials, keys, Wi-Fi settings, photos
-# or identity values (for those files only the field names), and masks MAC addresses.
-# Still, read the output before you share it.
+# Read-only: it only lists and reads. It prints no credentials, keys, Wi-Fi settings or photos,
+# and of the identity file only the field names. Process lists, the kernel's log and the
+# services' answers are printed as they are, so MAC addresses, the values of the identity file
+# and the robot's host name are masked wherever they turn up in them (values of six characters
+# or more). That is all it knows to mask: read the output before you share it.
 #
 #   ssh root@<robot> 'sh -s' < tools/robot-collect.sh > robot-facts.txt
 #
@@ -20,6 +22,21 @@ keys() {  # field names and value types of a JSON file, never the values
              Object.keys(j).forEach(function(k){console.log("  "+k+": "+typeof j[k])})' "$1" 2>&1 |
         sed "s|^|$1 |"
 }
+
+# A sed program that replaces each of the robot's own identity values, and its host name, by
+# the name of its field.
+mask() {
+    {
+        node -e 'try { var j = JSON.parse(require("fs").readFileSync("/var/jibo/identity.json"));
+                       Object.keys(j).forEach(function (k) { if (typeof j[k] === "string") console.log(k + "\t" + j[k]); });
+                 } catch (e) {}' 2>/dev/null
+        printf 'hostname\t%s\n' "$(cat /proc/sys/kernel/hostname 2>/dev/null)"
+    } | while IFS="$(printf '\t')" read -r field value; do
+        [ "${#value}" -ge 6 ] || continue
+        printf 's/%s/<%s>/g\n' "$(printf '%s' "$value" | sed 's|[][\\/.*^$]|\\&|g')" "$field"
+    done
+}
+MASK="$(mask)"
 
 {
 section "system"
@@ -136,4 +153,4 @@ keys /var/jibo/credentials.json
 
 section "boot log (first 300 lines)"
 dmesg 2>&1 | head -300
-} 2>&1 | sed 's/\([0-9a-fA-F]\{2\}:\)\{5\}[0-9a-fA-F]\{2\}/xx:xx:xx:xx:xx:xx/g'
+} 2>&1 | sed -e "$MASK" -e 's/\([0-9a-fA-F]\{2\}:\)\{5\}[0-9a-fA-F]\{2\}/xx:xx:xx:xx:xx:xx/g'

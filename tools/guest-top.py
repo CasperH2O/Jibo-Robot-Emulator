@@ -19,7 +19,7 @@ SNAPSHOT = 'cat /proc/uptime /proc/stat /proc/[0-9]*/task/*/stat 2>/dev/null; ec
 
 
 def parse(text):
-    """(uptime s, cpu jiffies by kind, {(pid, tid): (name, user, system, cpu last run on)})."""
+    """(uptime s, cpu jiffies by kind, {thread id: (name, user, system, cpu last run on, parent pid)})."""
     lines = text.splitlines()
     uptime = float(lines[0].split()[0])
     total = [int(v) for v in next(line for line in lines if line.startswith('cpu ')).split()[1:]]
@@ -42,8 +42,9 @@ def main():
     parser.add_argument('--top', type=int, default=25)
     args = parser.parse_args()
     machine = emulator.Emulator(image.load_profile(args.profile))
+    machine.require_running()
     command = (SNAPSHOT + f'sleep {args.seconds}; ' + SNAPSHOT
-               + 'for p in /proc/[0-9]*; do echo "$p $(tr "\\0" " " < $p/cmdline | cut -c1-120)"; '
+               + 'for p in /proc/[0-9]*; do echo "$p $(cat $p/cmdline 2>/dev/null | tr "\\0" " " | cut -c1-120)"; '
                  'cat $p/task/*/status 2>/dev/null | grep -E "^(Pid|Tgid):" | tr "\\n" " "; echo; done')
     code, out = machine.execute(command, timeout=(args.seconds + 120) * machine.timescale)
     first, second, names = out.split('===\n')

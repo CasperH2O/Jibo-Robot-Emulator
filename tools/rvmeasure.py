@@ -11,9 +11,14 @@ jump cache's); then the robot's own view of the same seconds:
 processors busy, process switches, interrupts. And which places in QEMU took the big lock.
 Appends one JSON line to data/robots/<profile>/run/rvmeasure.jsonl.
 
+QEMU keeps the times, the places of the big lock and the counts of the short floating-point ways
+only while its measuring switch (64) is on, which costs some speed: this tool turns it on for the
+interval and puts the switches back as they were, also when it is interrupted.
+
 The robot's clock and ours are the same at time scale 1; at another scale the "robot" figures
 are per second of the robot's own clock.
 """
+import contextlib
 import json
 import os
 import re
@@ -26,13 +31,15 @@ from robotemu import image, emulator  # noqa: E402
 
 TICK = os.sysconf('SC_CLK_TCK')
 COUNTERS = ('jc_hit', 'ht_hit', 'fast_hit', 'translate', 'tlb_flush_work', 'tlb_flush_ctxid', 'tlb_flush_page',
-            'tlb_fill', 'mmio', 'irq', 'bql_taken', 'bql_w0', 'bql_w1', 'bql_w2', 'bql_w3')
+            'tlb_fill', 'mmio', 'irq', 'bql_taken', 'bql_w0', 'bql_w1', 'bql_w2', 'bql_w3', 'fp_fast', 'vec_fast')
+MEASURING = 64  # the run-time switch that makes QEMU keep its times
 
 
 class Meter:
     def __init__(self, machine):
         self.m = machine
-        self.pid = json.loads((machine.run / 'launch.json').read_text())['pid']
+        machine.require_running()
+        self.pid = machine.pid()
         self.bridge = int((machine.run / 'bridge.pid').read_text())
         self.names = {c['thread-id']: c['cpu-index'] for c in machine.qmp('query-cpus-fast')}
 
@@ -47,14 +54,36 @@ class Meter:
         out['bridge'] = (int(f[11]) + int(f[12])) / TICK
         return out
 
+    def monitor(self, command):
+        return self.m.qmp('human-monitor-command', **{'command-line': command})
+
+    def switches(self):
+        """The number of QEMU's run-time switches; None from a build that has none."""
+        found = re.search(r'^RVFLAGS (\d+)(.*)$', self.monitor('info jit'), re.M)
+        if not found:
+            return None
+        self.flags = found.group(1) + found.group(2).rstrip()
+        return int(found.group(1))
+
+    @contextlib.contextmanager
+    def measuring(self):
+        """The measuring switch on, and afterwards the switches as they were, however this ends."""
+        before = self.switches()
+        if before is None or before & MEASURING:
+            yield
+            return
+        try:
+            self.monitor(f'rv {before | MEASURING}')
+            yield
+        finally:
+            self.monitor(f'rv {before}')
+
     def stats(self):
-        text = self.m.qmp('human-monitor-command', **{'command-line': 'info jit'})
+        text = self.monitor('info jit')
         cpus, sites = {}, {}
         for line in text.splitlines():
             words = line.split()
-            if line.startswith('RVFLAGS'):
-                self.flags = line[len('RVFLAGS '):]
-            elif line.startswith('RVSTATS'):
+            if line.startswith('RVSTATS'):
                 cpus[int(words[1])] = {k: int(v) for k, v in (w.split('=') for w in words[2:])}
             elif line.startswith('BQLSITE'):
                 sites[words[1]] = tuple(int(w.split('=')[1]) for w in words[2:4])
@@ -78,9 +107,10 @@ def main():
     seconds = int(sys.argv[2])
     label = sys.argv[3] if len(sys.argv) > 3 else ''
     meter = Meter(machine)
-    g0, h0, (s0, b0, k0), t0 = meter.guest(), meter.host(), meter.stats(), time.monotonic()
-    time.sleep(seconds)
-    g1, h1, (s1, b1, k1), t1 = meter.guest(), meter.host(), meter.stats(), time.monotonic()
+    with meter.measuring():
+        g0, h0, (s0, b0, k0), t0 = meter.guest(), meter.host(), meter.stats(), time.monotonic()
+        time.sleep(seconds)
+        g1, h1, (s1, b1, k1), t1 = meter.guest(), meter.host(), meter.stats(), time.monotonic()
     wall, robot = t1 - t0, g1['uptime'] - g0['uptime']
 
     def delta(cpu, key):
@@ -113,6 +143,9 @@ def main():
         waits = [sum(r[f'bql_w{i}'] for r in rows.values()) for i in range(4)]
         print(f"waits for the big lock per s: {waits[0]:,.0f} under 2 us, {waits[1]:,.0f} under 20 us, "
               f"{waits[2]:,.0f} under 200 us, {waits[3]:,.0f} longer; switches: {getattr(meter, 'flags', 'none')}")
+    if 'fp_fast' in rows[0]:
+        print(f"floating point answered the short way: {sum(r['fp_fast'] for r in vc):,.0f} scalar operations/s, "
+              f"{sum(r['vec_fast'] for r in vc):,.0f} vectors/s")
     cpu = [b - a for a, b in zip(g0['cpu'], g1['cpu'])]
     busy = 4 * (1 - cpu[3] / max(sum(cpu), 1))
     print(f"guest: {busy:.2f} of 4 processors busy ({100 - 100 * busy / 4:.0f}% idle; user {100 * cpu[0] / sum(cpu):.0f}% "
@@ -130,4 +163,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

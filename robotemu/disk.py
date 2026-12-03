@@ -5,16 +5,16 @@ of its image, unchanged, except var: it is per-robot state. For a downloaded OS 
 the way the factory and first-time setup would; a backup of a robot keeps the robot's own,
 unless the profile asks otherwise (see docs/DEVIATIONS.md).
 """
+import errno
 import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 from pathlib import Path
 
-from . import image
+from . import ext, image, strip
 from .paths import ROBOTS
 
 MIB = 1 << 20
@@ -33,16 +33,14 @@ PARTITIONS = (
     ('var', 1024000),
     ('skills', 21458877),
 )
+BOOT_AREAS = ('boot0', 'boot1')  # the eMMC chip's boot areas, files of their own (robotemu/boot.py)
+SEEDED_MODE = '0100644'
+PRIVATE_MODE = '0100600'  # for the Wi-Fi configuration, as on a robot
 
 
 def partition_bytes():
     """{partition name: its size in bytes}."""
     return {name: sectors * SECTOR for name, sectors in PARTITIONS}
-TOOLS = '/usr/sbin:/sbin:/usr/bin:/bin'
-
-
-def _run(*argv, **kwargs):
-    return subprocess.run(argv, check=True, env={'PATH': TOOLS}, **kwargs)
 
 
 def _copy_sparse(source, disk, offset, limit):
@@ -50,11 +48,7 @@ def _copy_sparse(source, disk, offset, limit):
         raise SystemExit(f'{source.name} is larger than its partition')
     with source.open('rb') as src:
         disk.seek(offset)
-        while block := src.read(MIB):
-            if block.count(0) == len(block):
-                disk.seek(len(block), 1)
-            else:
-                disk.write(block)
+        image.copy_sparse(src, disk)
 
 
 def identity(profile):
@@ -73,43 +67,48 @@ def _seed_var(original, profile, work):
 
     A downloaded OS image has no robot's state: it gets a mode and an identity. A backup of a
     robot has that robot's, and keeps it. The profile may still give it a mode, and with
-    "strip_identity" the made-up identity and host name instead of the robot's own and no keys
-    for a cloud, so that the clone and the robot are never the same robot to anyone."""
+    "strip_identity" the made-up identity and host name instead of the robot's own, no keys
+    for a cloud and no Wi-Fi networks, so that the clone and the robot are never the same
+    robot to anyone (robotemu/strip.py)."""
     backup = profile['image']['kind'] == 'backup-set'
-    strip = backup and profile.get('strip_identity')
-    files = {}  # path in var: text
+    stripped = backup and profile.get('strip_identity')
+    files, old = {}, []  # path in var: text; and what the robot's own files said of it
     if not backup or 'mode' in profile:
         files['/jibo/mode.json'] = json.dumps({'mode': profile['mode']}) + '\n'
-    if not backup or strip:
-        files['/jibo/identity.json'] = json.dumps(identity(profile)) + '\n'
-    if strip:
-        name = identity(profile)['name']
-        files['/etc/hostname'] = name + '\n'
-        # The robot's hosts file gives its own name an address: that line gets the new name.
-        hosts = _run('debugfs', '-R', 'cat /etc/hosts', str(original), capture_output=True, text=True).stdout
-        files['/etc/hosts'] = ''.join(f'127.0.1.1\t{name}\n' if line.split()[:1] == ['127.0.1.1'] else line
-                                      for line in hosts.splitlines(keepends=True))
+    if not backup or stripped:
+        files[strip.IDENTITY] = json.dumps(identity(profile)) + '\n'
     if not files:
         return original
     seeded = work / 'var.ext4'
     shutil.copyfile(original, seeded)
-    commands = ['rm /jibo/credentials.json'] if strip else []
+    if stripped:
+        # The robot's own files are read once the journal has been played back: before that
+        # the filesystem can show an earlier state of them.
+        strip.consistent(seeded)
+        name, old = identity(profile)['name'], strip.known(seeded)
+        own = list(files.values()) + [name + '\n']  # the texts that are the profile's own
+        files[strip.HOSTNAME] = name + '\n'
+        if ext.cat(seeded, strip.HOSTS) is not None:
+            host = next((value for kind, value in old if kind == 'host name'), '')
+            files[strip.HOSTS] = strip.hosts(ext.text(seeded, strip.HOSTS), host, name)
+        if ext.cat(seeded, strip.WIFI) is not None:
+            files[strip.WIFI] = strip.without_networks(ext.text(seeded, strip.WIFI))
+        strip.overwrite(seeded, [strip.KEYS, *files])
+    commands = [f'rm {strip.KEYS}'] if stripped else []
     for number, (path, text) in enumerate(files.items()):
         (work / f'seed{number}').write_text(text)
-        commands += [f'rm {path}', f"write {work / f'seed{number}'} {path}",
+        mode = PRIVATE_MODE if path == strip.WIFI else SEEDED_MODE
+        commands += [f'rm {path}', f"write {ext.quoted(work / f'seed{number}')} {path}",
                      f'set_inode_field {path} uid 0', f'set_inode_field {path} gid 0',
-                     f'set_inode_field {path} mode 0100644']
-    (work / 'commands').write_text('\n'.join(commands) + '\n')
-    result = _run('debugfs', '-w', '-f', str(work / 'commands'), str(seeded),
-                  capture_output=True, text=True)
-
-    def now(path):
-        return _run('debugfs', '-R', f'cat {path}', str(seeded), capture_output=True, text=True).stdout
+                     f'set_inode_field {path} mode {mode}']
+    _, complaints = ext.requests(seeded, commands, write=True)
     for path, text in files.items():
-        if now(path) != text:
-            raise SystemExit(f'Seeding {path} into var failed: ' + result.stderr[-500:])
-    if strip and now('/jibo/credentials.json'):
-        raise SystemExit('Removing the robot\'s keys from var failed: ' + result.stderr[-500:])
+        if ext.text(seeded, path) != text:
+            raise SystemExit(f'Seeding {path} into var failed: ' + complaints[-500:])
+    if stripped:
+        if ext.cat(seeded, strip.KEYS) is not None:
+            raise SystemExit('Removing the robot\'s keys from var failed: ' + complaints[-500:])
+        strip.verify(seeded, old, own)
     return seeded
 
 
@@ -124,13 +123,15 @@ def body_model(profile):
     which of the neck board's touch keys is which pad on the head.
     Written to the emulator's directory as body.json; the values stay out of this repository."""
     path = vm_dir(profile) / 'body.json'
-    if path.exists() and 'pads' in json.loads(path.read_text()):
-        return path
+    try:
+        if 'pads' in json.loads(path.read_text()):  # one written before it held the pads is written anew
+            return path
+    except (OSError, ValueError):
+        pass
     services = image.partition_images(profile)['services']
 
     def read(name):
-        result = _run('debugfs', '-R', f'cat /etc/{name}', str(services), capture_output=True, text=True)
-        return json.loads(result.stdout)
+        return json.loads(ext.text(services, f'/etc/{name}'))
 
     links = {link['name']: link['parameters'] for link in read('jibo-kinematic-model.json')['transforms']}
     board = read('jibo-body-service.json')['bodyBoard']
@@ -154,22 +155,11 @@ def build(profile, force=False):
     target.mkdir(parents=True, exist_ok=True)
     partial = target / 'disk.img.part'
     partial.unlink(missing_ok=True)
-    with partial.open('wb') as disk:
-        disk.truncate(DISK_SECTORS * SECTOR)
-    layout, start = [], FIRST_SECTOR
-    table = ['--clear', '--set-alignment=1']  # a robot's partitions are not aligned to anything
-    sources = image.partition_images(profile)
-    for number, (name, sectors) in enumerate(PARTITIONS, 1):
-        table += ['--new', f'{number}:{start}:{start + sectors - 1}', '--change-name', f'{number}:{name}']
-        layout.append({'number': number, 'name': name, 'start': start * SECTOR, 'size': sectors * SECTOR,
-                       'image': sources[name].name if sources[name] else None})
-        start += sectors
-    _run('sgdisk', *table, str(partial), capture_output=True)
-    with tempfile.TemporaryDirectory(dir=target) as work, partial.open('r+b') as disk:
-        sources['var'] = _seed_var(sources['var'], profile, Path(work))
-        for part in layout:
-            if sources[part['name']]:
-                _copy_sparse(sources[part['name']], disk, part['start'], part['size'])
+    try:
+        layout = _fill(profile, target, partial)
+    except BaseException:
+        partial.unlink(missing_ok=True)  # a disk that is not whole is no disk
+        raise
     partial.replace(disk_path)
     for area in BOOT_AREAS:  # a factory-fresh robot has no bootloader settings of its own yet
         (target / f'{area}.img').unlink(missing_ok=True)
@@ -180,32 +170,65 @@ def build(profile, force=False):
     return disk_path
 
 
+def _fill(profile, target, partial):
+    """Make the partition table and copy each partition's image into the new disk file;
+    returns where the partitions are."""
+    with partial.open('wb') as disk:
+        disk.truncate(DISK_SECTORS * SECTOR)
+    layout, start = [], FIRST_SECTOR
+    table = ['--clear', '--set-alignment=1']  # a robot's partitions are not aligned to anything
+    sources = image.partition_images(profile)
+    for number, (name, sectors) in enumerate(PARTITIONS, 1):
+        table += ['--new', f'{number}:{start}:{start + sectors - 1}', '--change-name', f'{number}:{name}']
+        layout.append({'number': number, 'name': name, 'start': start * SECTOR, 'size': sectors * SECTOR,
+                       'image': sources[name].name if sources[name] else None})
+        start += sectors
+    ext.run('sgdisk', *table, str(partial), capture_output=True)
+    with tempfile.TemporaryDirectory(dir=target) as work, partial.open('r+b') as disk:
+        sources['var'] = _seed_var(sources['var'], profile, Path(work))
+        for part in layout:
+            if sources[part['name']]:
+                _copy_sparse(sources[part['name']], disk, part['start'], part['size'])
+    return layout
+
+
 # -- snapshots: copies of a virtual robot's whole disk, to go back to ---------------------------
-BOOT_AREAS = ('boot0', 'boot1')  # the eMMC chip's boot areas, files of their own (robotemu/boot.py)
+def _copy_extents(src, dst):
+    """Copy the stretches of an open file that hold data to the same places in another, and
+    leave the rest (most of a disk) as holes.
+
+    The search for the next stretch moves the descriptor itself, which a reader's buffer knows
+    nothing of: so the data is read by position from the descriptor, never through `src`."""
+    descriptor = src.fileno()
+    size = os.fstat(descriptor).st_size
+    dst.truncate(size)
+    at = 0
+    while at < size:
+        try:
+            at = os.lseek(descriptor, at, os.SEEK_DATA)
+        except OSError as error:
+            if error.errno != errno.ENXIO:
+                raise
+            break  # no more data: the rest is a hole
+        end = os.lseek(descriptor, at, os.SEEK_HOLE)
+        dst.seek(at)
+        while at < end:
+            block = os.pread(descriptor, min(8 * MIB, end - at), at)
+            if not block:
+                raise OSError(f'{src.name} ended at byte {at}, before its size')
+            dst.write(block)
+            at += len(block)
 
 
 def _copy_disk(source, target):
-    """Copy a disk file, leaving out the stretches nothing was ever written to (most of it)."""
+    """Copy a disk file, sparse; the copy gets its name only once it is whole."""
     partial = target.with_name(target.name + '.part')
-    with source.open('rb') as src, partial.open('wb') as dst:
-        size = os.fstat(src.fileno()).st_size
-        dst.truncate(size)
-        at = 0
-        while at < size:
-            try:
-                at = os.lseek(src.fileno(), at, os.SEEK_DATA)
-            except OSError:  # no more data: the rest is a hole
-                break
-            end = os.lseek(src.fileno(), at, os.SEEK_HOLE)
-            src.seek(at)
-            dst.seek(at)
-            while at < end:
-                block = src.read(min(8 * MIB, end - at))
-                if not block:
-                    break
-                dst.write(block)
-                at += len(block)
-    partial.replace(target)
+    try:
+        with source.open('rb', buffering=0) as src, partial.open('wb') as dst:
+            _copy_extents(src, dst)
+        partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def _snapshot(profile, name):
@@ -241,6 +264,10 @@ def restore(profile, name):
     source = _snapshot(profile, name)
     if not source.exists():
         raise SystemExit(f'No snapshot {name!r}; scripts/emu {profile["name"]} snapshots lists them.')
+    try:  # among the snapshot's facts: where the partitions of its disk are
+        facts = json.loads(source.with_suffix('.json').read_text())['disk']
+    except (OSError, ValueError, KeyError):
+        raise SystemExit(f'Snapshot {name!r} has lost its description ({source.with_suffix(".json").name}).') from None
     _copy_disk(source, vm_dir(profile) / 'disk.img')
     for area in BOOT_AREAS:  # a snapshot without them was taken of a robot that never wrote any
         kept, live = source.with_suffix(f'.{area}'), vm_dir(profile) / f'{area}.img'
@@ -249,12 +276,7 @@ def restore(profile, name):
         else:
             live.unlink(missing_ok=True)
     (vm_dir(profile) / 'body.json').unlink(missing_ok=True)  # derived from the disk's image
-    try:
-        facts = json.loads(source.with_suffix('.json').read_text())['disk']
-    except (OSError, ValueError, KeyError):
-        facts = None  # a snapshot from before they were kept: of a disk laid out like this one
-    if facts:
-        (vm_dir(profile) / 'disk.json').write_text(json.dumps(facts, indent=2) + '\n')
+    (vm_dir(profile) / 'disk.json').write_text(json.dumps(facts, indent=2) + '\n')
     return source
 
 

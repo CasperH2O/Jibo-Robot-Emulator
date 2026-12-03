@@ -35,11 +35,11 @@ def _seeded(files):
     return members + [('seeds/list', 0o100644, listing.encode(), (0, 0))]
 
 
-def build(overrides=None, additions=None, seeds=None, out=None):
-    """Compile vhw/init.c and pack it, with the files init is to put in place: overrides
-    replace an existing file, additions put a new file into an existing directory (both
-    {path in the robot: content}), seeds are written into the robot's own state on /var
-    ({path: (text, mode)}). Returns the archive's path."""
+def build(overrides, additions, seeds, out):
+    """Compile vhw/init.c and pack it into the archive `out`, with the files init is to put
+    in place: overrides replace an existing file, additions put a new file into an existing
+    directory (both {path in the robot: content}), seeds are written into the robot's own
+    state on /var ({path: (text, mode)}). Returns the archive's path."""
     OUT.mkdir(parents=True, exist_ok=True)
     binary = OUT / 'init'
     subprocess.run([str(GCC), '-static', '-Os', '-Wall', '-Wextra', '-Werror', '-o', str(binary),
@@ -47,11 +47,9 @@ def build(overrides=None, additions=None, seeds=None, out=None):
     members = [('dev', 0o040755, b'', (0, 0)), ('proc', 0o040755, b'', (0, 0)),
                ('newroot', 0o040755, b'', (0, 0)), ('dev/console', 0o020600, b'', (5, 1)),
                ('init', 0o100755, binary.read_bytes(), (0, 0))]
-    members += (_packed('overrides', overrides or {}) + _packed('additions', additions or {})
-                + _seeded(seeds or {}))
+    members += _packed('overrides', overrides) + _packed('additions', additions) + _seeded(seeds)
     archive = b''.join(_entry(i + 1, name, mode, data, rdev)
                        for i, (name, mode, data, rdev) in enumerate(members))
     archive += _entry(0, 'TRAILER!!!', 0)
-    path = out or OUT / 'initramfs.cpio'
-    path.write_bytes(archive + b'\0' * (-len(archive) % 512))
-    return path
+    out.write_bytes(archive + b'\0' * (-len(archive) % 512))
+    return out

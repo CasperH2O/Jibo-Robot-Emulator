@@ -1,9 +1,12 @@
 """Start, stop and talk to a virtual robot."""
+import contextlib
+import fcntl
 import io
 import json
 import os
 import re
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -17,8 +20,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import boot, cloud, disk, initramfs, overrides
-from .paths import REPO, SYSTEM
+from . import boot, cloud, disk, image, initramfs, overrides
+from .paths import REPO, SYSTEM, ROBOTS
 
 # Our own build of QEMU (qemu/build.sh), when there is one: it runs the robot more than twice as
 # fast as the distribution's. ROBOTEMU_QEMU names another build, for experiments.
@@ -59,15 +62,57 @@ SOUND = ('snd-aloop.enable=1,1,1 snd-aloop.index=0,1,2 snd-aloop.controls=0,0,1 
          'snd-dummy.index=3')
 # One simulated Wi-Fi radio: the robot's wlan0.
 WIFI = 'mac80211_hwsim.radios=1'
+# The robot's ports and the bridge's have fixed places on this machine.
+ALONE = 'Only one virtual robot runs at a time.'
+SKILL_NAME = re.compile(r'(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*')
+
+
+def timescale(profile):
+    """The time scale of a start: the profile's, or ROBOTEMU_TIMESCALE for an experiment."""
+    given = os.environ.get('ROBOTEMU_TIMESCALE')
+    if not given:
+        return profile.get('timescale', TIMESCALE)
+    if given not in map(str, image.TIMESCALES):
+        raise SystemExit('ROBOTEMU_TIMESCALE must be one of ' + ', '.join(map(str, image.TIMESCALES)))
+    return int(given)
+
+
+def _alive(launch):
+    """The pid in the record of a start (launch.json), if that process still runs: the one
+    with the very command line that was started, so neither another program that got the pid
+    nor another virtual robot's QEMU is taken for it."""
+    try:
+        with open(f"/proc/{int(launch['pid'])}/cmdline", 'rb') as handle:
+            command = handle.read().split(b'\0')[:-1]
+        started = [os.fsencode(word) for word in launch['argv']]
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+    return launch['pid'] if started and command == started else None
+
+
+def _refusal(error):
+    """What the bridge said when it refused a request; not every refusal has a body."""
+    try:
+        return json.load(error).get('error') or str(error)
+    except (ValueError, AttributeError):
+        return str(error)
+
+
+def _signal(pid, number):
+    try:
+        os.kill(pid, number)
+    except ProcessLookupError:
+        pass  # it ended by itself in the meantime
 
 
 class Emulator:
     def __init__(self, profile):
         self.profile = profile
         self.ram = Path('/dev/shm') / f"robot-emu-{profile['name']}.ram"  # guest memory; in host RAM
-        self.timescale = int(os.environ.get('ROBOTEMU_TIMESCALE') or profile.get('timescale', TIMESCALE))
+        self.timescale = timescale(profile)
         self.dir = disk.vm_dir(profile)
         self.run = self.dir / 'run'
+        self.name = profile.get('file', profile['name'])  # as the scripts take it
 
     # -- sockets ---------------------------------------------------------------------------
     def _connect(self, name, timeout=5):
@@ -98,15 +143,59 @@ class Emulator:
                         raise RuntimeError(reply['error'])
             return reply['return']
 
+    def _launched(self):
+        """The record of the last start, {} when there is none."""
+        try:
+            return json.loads((self.run / 'launch.json').read_text())
+        except (OSError, ValueError):
+            return {}
+
     def pid(self):
         """The pid of this emulator's QEMU process, if it is running."""
-        try:
-            pid = json.loads((self.run / 'launch.json').read_text())['pid']
-            with open(f'/proc/{pid}/cmdline', 'rb') as handle:
-                command = handle.read().split(b'\0')
-        except (OSError, ValueError, KeyError):
-            return None
-        return pid if command and command[0] == str(QEMU).encode() and b'-name' in command else None
+        return _alive(self._launched())
+
+    def _other_running(self):
+        """The name of another virtual robot that is running, or None."""
+        for record in sorted(ROBOTS.glob('*/run/launch.json')):
+            try:
+                other = record.parent.resolve() != self.run.resolve() and _alive(json.loads(record.read_text()))
+            except (OSError, ValueError):
+                other = None
+            if other:
+                return record.parents[1].name
+        return None
+
+    def require_running(self, bridge=True):
+        """Stop with a plain sentence unless this profile's robot is the one that runs, and
+        (for what goes through the bridge) its own bridge is the one that answers."""
+        if not self.pid():
+            raise SystemExit(f'{self.name} is not running (scripts/emu {self.name} start)')
+        if bridge and not self._bridge_is_ours(self._port_holder()):
+            raise SystemExit(f'The bridge of {self.name} does not answer on port {BRIDGE_PORT}; '
+                             f'scripts/emu {self.name} bridge starts it again')
+
+    @contextlib.contextmanager
+    def exclusive(self):
+        """One start of this virtual robot, or one change of its disk, at a time."""
+        self.run.mkdir(parents=True, exist_ok=True)
+        with (self.run / 'lock').open('w') as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise SystemExit(f'Another command is starting {self.name} or changing its disk; '
+                                 'try again when it is done.') from None
+            yield
+
+    def _wait_for_start(self, patience=60):
+        """Wait while another command holds this virtual robot's lock (a start, or a change of
+        its disk), for `patience` seconds at most."""
+        deadline = time.monotonic() + patience
+        while time.monotonic() < deadline:
+            try:
+                with self.exclusive():
+                    return
+            except SystemExit:
+                time.sleep(0.2)
 
     def status(self):
         """'running' and the like while the emulator's process exists, else None."""
@@ -137,9 +226,12 @@ class Emulator:
             # robot's radio has none in range: its wired port gets the default route instead.
             append += f' vhw.gateway={HOST_ADDRESS}'
 
-        def port(name):
-            return ['-chardev', f'socket,id={name},path={name}.sock,server=on,wait=off,'
-                                f'logfile={name}.log,logappend=on', '-serial', f'chardev:{name}']
+        def port(name, log=''):
+            return ['-chardev', f'socket,id={name},path={name}.sock,server=on,wait=off{log}',
+                    '-serial', f'chardev:{name}']
+
+        def logged(name):  # what the robot writes there is kept; start() keeps one earlier log
+            return port(name, f',logfile={name}.log,logappend=on')
         return [str(QEMU), '-name', f"robot-emu-{self.profile['name']}",
                 # The guest's memory is a shared file, so the bridge can read the screen's
                 # picture from it (bridge/screen.py).
@@ -158,10 +250,10 @@ class Emulator:
                 '-device', 'virtio-blk-device,drive=boot1,serial=mmcblk0boot1',
                 '-nic', f'user,model=lan9118,net=172.24.84.0/24,host={HOST_ADDRESS}{forwards}',
                 '-display', 'none', '-monitor', 'none',
-                *port('console'),                     # ttyAMA0: kernel and init messages
+                *logged('console'),                   # ttyAMA0: kernel and init messages
                 *port('ttyTHS0'),                     # ttyAMA1: the neck motor board
                 *port('ttyTHS1'),                     # ttyAMA2: the pelvis and torso boards
-                *port('shell'),                       # ttyAMA3: root shell served by vhw init
+                *logged('shell'),                     # ttyAMA3: root shell served by vhw init
                 # A paravirtual serial port for the guest agent in vhw/init.c (/dev/vport<n>p1).
                 '-device', 'virtio-serial-device',
                 '-chardev', 'socket,id=agent,path=agent.sock,server=on,wait=off',
@@ -179,20 +271,63 @@ class Emulator:
         """Boot the robot. `mode` sets the robot's mode for this and later starts (the file
         /var/jibo/mode.json); without it the robot keeps the mode it has. `again` is for a
         robot that has restarted itself: the bridge that asks for it stays as it is."""
+        os.umask(0o077)  # the robot's memory, disk, logs and keys are this user's alone
+        with self.exclusive():
+            self._free_to_start()
+            self._prepare_run()
+            # The bootloader's part: the root partition its settings name, counted as a start.
+            # A start that fails on this machine is no start of the robot: the count is undone.
+            settings = boot.kept(self.profile)
+            root = boot.choose(self.profile)
+            try:
+                pid = self._launch(root, mode)
+            except BaseException:
+                boot.restore(self.profile, settings)
+                (self.run / 'launch.json').unlink(missing_ok=True)
+                raise
+            if not again:
+                try:
+                    self.start_bridge()
+                except BaseException:  # a robot without a bridge has no body: it is not left running
+                    self.kill()
+                    boot.restore(self.profile, settings)
+                    raise
+            return pid
+
+    def _free_to_start(self):
         if self.status():
             raise SystemExit('Already running')
+        other = self._other_running()
+        if other:
+            raise SystemExit(f'The virtual robot {other} is running. {ALONE} Stop that one first.')
+        holder = self._port_holder()
+        if holder is not None and not self._bridge_is_ours(holder):
+            raise SystemExit(self._held(holder))
         for needed in (QEMU, BOOT / 'zImage', self.dir / 'disk.img'):
             if not needed.exists():
                 raise SystemExit(f'Missing {needed}; see README (setup, kernel/build.sh, build-disk)')
-        self.run.mkdir(parents=True, exist_ok=True)
+        if cloud.hosts(self.profile) and not shutil.which('openssl', path=cloud.OPENSSL_ENV['PATH']):
+            raise SystemExit('A profile that maps cloud host names needs openssl on this machine.')
+
+    def _prepare_run(self):
+        self.dir.chmod(0o700)
+        if self.ram.exists():
+            self.ram.chmod(0o600)
         for name in ('console.sock', 'shell.sock', 'ttyTHS0.sock', 'ttyTHS1.sock', 'agent.sock',
                      'qmp.sock', 'events.sock'):
             (self.run / name).unlink(missing_ok=True)
-        for name in ('console.log', 'shell.log'):
-            if (self.run / name).exists():
-                (self.run / name).replace(self.run / (name + '.previous'))
-        # The bootloader's part: the root partition its settings name, counted as a start.
-        root = boot.choose(self.profile)
+        for name in ('console.log', 'shell.log', 'qemu.log'):
+            self._set_aside(name)
+        (self.run / 'initramfs.cpio').unlink(missing_ok=True)  # made anew, for this user alone: it holds the keys
+
+    def _set_aside(self, name):
+        """Keep one earlier log beside the new one, so that the logs do not grow for ever."""
+        if (self.run / name).exists():
+            (self.run / name).replace(self.run / (name + '.previous'))
+
+    def _launch(self, root, mode):
+        """Build this start's initramfs, start QEMU from root partition `root`, and wait until
+        it answers; returns its pid."""
         # This emulator's initramfs: our init plus the configuration overrides for its disk.
         seeds = overrides.seeds(self.profile, boot.ROOTS[root])
         if mode:
@@ -202,7 +337,6 @@ class Emulator:
         gateway = cloud.gateway(self.profile, self.timescale)
         (self.run / 'cloud.json').unlink(missing_ok=True)
         if gateway:
-            (self.run / 'cloud.json').touch(mode=0o600)
             (self.run / 'cloud.json').write_text(json.dumps(gateway) + '\n')
         argv = self.argv(root)
         env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.run), 'LANG': 'C', 'LD_LIBRARY_PATH': str(QEMU_LIBS),
@@ -212,18 +346,23 @@ class Emulator:
             process = subprocess.Popen(argv, env=env, cwd=self.run, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=log, start_new_session=True)
         (self.run / 'launch.json').write_text(json.dumps(
-            {'argv': argv, 'pid': process.pid, 'started': time.time()}, indent=2) + '\n')
-        for _ in range(100):
-            if process.poll() is not None:
-                raise SystemExit(f'QEMU exited with {process.returncode}; see {self.run}/qemu.log')
-            if self.status() == 'running':
-                if not again:
-                    self.start_bridge()
-                return process.pid
-            time.sleep(0.1)
-        raise SystemExit('QEMU did not answer on its control socket')
+            {'argv': argv, 'pid': process.pid, 'started': time.time(), 'timescale': self.timescale},
+            indent=2) + '\n')
+        try:
+            for _ in range(100):
+                if process.poll() is not None:
+                    raise SystemExit(f'QEMU exited with {process.returncode}; see {self.run}/qemu.log')
+                if self.status() == 'running':
+                    return process.pid
+                time.sleep(0.1)
+            raise SystemExit(f'QEMU did not answer on its control socket; see {self.run}/qemu.log')
+        except BaseException:
+            if process.poll() is None:  # not left behind, running without a bridge
+                process.kill()
+                process.wait()
+            raise
 
-    # -- the host bridge: emulated motor boards and, later, the rest of the body ------------
+    # -- the host bridge: the emulated hardware, the page, and the way into the robot ---------
     def _bridge_pids(self):
         """The pids of the bridge processes serving this emulator: one, unless something went wrong
         (a bridge that outlives its launcher keeps the port, and a new one cannot start)."""
@@ -240,40 +379,89 @@ class Emulator:
                 found.append(int(entry.name))
         return found
 
+    def _port_holder(self, timeout=5):
+        """Who answers on the bridge's port: None (nobody), the run directory of the virtual
+        robot a bridge serves, or '' (something that does not say)."""
+        try:
+            with urllib.request.urlopen(f'http://127.0.0.1:{BRIDGE_PORT}/state', timeout=timeout) as reply:
+                run = json.load(reply).get('run')
+        except urllib.error.HTTPError:
+            return ''
+        except urllib.error.URLError as error:
+            # No connection at all: refused, or never answered (some hosts drop a connection
+            # to a port nobody listens on instead of refusing it).
+            return None if isinstance(error.reason, (ConnectionRefusedError, TimeoutError)) else ''
+        except (OSError, ValueError, AttributeError):
+            return ''
+        return Path(run).resolve() if run and isinstance(run, str) else ''
+
+    def _bridge_is_ours(self, holder):
+        """Whether what answers on the bridge's port is this robot's bridge. One that does not
+        say whose it is (it is busy) is ours if ours runs: only one bridge can have the port."""
+        return holder == self.run.resolve() or (holder == '' and bool(self._bridge_pids()))
+
+    def _held(self, holder):
+        if not holder:
+            return f'Something else answers on port {BRIDGE_PORT}, which the bridge needs.'
+        return (f'The bridge of the virtual robot {holder.parent.name} holds port {BRIDGE_PORT}. '
+                f'{ALONE} Stop that one first (its stop also ends a bridge left behind).')
+
+    def bridge_headers(self):
+        """What a request that acts inside the robot must carry: the token the bridge wrote for
+        this user alone when it started."""
+        try:
+            return {'X-Robot-Emulator-Token': (self.run / 'bridge.token').read_text().strip()}
+        except OSError:
+            return {}
+
     def start_bridge(self):
+        os.umask(0o077)
         self.stop_bridge()
+        holder = self._port_holder()
+        if holder is not None:
+            raise SystemExit(self._held(holder))
         disk.body_model(self.profile)
+        self._set_aside('bridge.log')
+        # A bridge started again beside a running robot keeps the time scale that robot was started with.
+        scale = self._launched().get('timescale', self.timescale) if self.pid() else self.timescale
+        # ... and so does the robot when it restarts itself, whatever this bridge's environment says.
+        again = ['env', f'ROBOTEMU_TIMESCALE={scale}', sys.executable, str(REPO / 'scripts/emu'),
+                 self.profile['file'], 'start', '--again'] if 'file' in self.profile else None
         with (self.run / 'bridge.log').open('ab') as log:
             process = subprocess.Popen([sys.executable, '-m', 'bridge', str(self.run),
                                         '--port', str(BRIDGE_PORT), '--ram', str(self.ram),
-                                        '--timescale', str(self.timescale),
+                                        '--timescale', str(scale),
                                         # what starts the robot again when it restarts itself
-                                        *(['--restart', f"{sys.executable} {REPO / 'scripts/emu'} "
-                                           f"{self.profile['file']} start --again"]
-                                          if 'file' in self.profile else []),
+                                        *(['--restart', json.dumps(again)] if again else []),
                                         *([] if self.profile.get('screen', {}).get('forward_gl', True)
                                           else ['--no-gl-forwarding'])], cwd=REPO,
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                        start_new_session=True)
         (self.run / 'bridge.pid').write_text(f'{process.pid}\n')
-        for _ in range(50):  # it is of use once it answers
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:  # it is of use once it answers, as this robot's
             if process.poll() is not None:
                 raise SystemExit(f'The bridge did not start; see {self.run}/bridge.log')
-            try:
-                socket.create_connection(('127.0.0.1', BRIDGE_PORT), 0.2).close()
-                break
-            except OSError:
-                time.sleep(0.1)
-        return process.pid
+            holder = self._port_holder(timeout=1)
+            if holder == self.run.resolve():
+                return process.pid
+            if holder:  # a bridge, and another robot's: ours cannot have the port
+                process.terminate()
+                raise SystemExit(self._held(holder))
+            time.sleep(0.1)
+        process.terminate()
+        raise SystemExit(f'The bridge did not answer on port {BRIDGE_PORT} in time; see {self.run}/bridge.log')
 
     def stop_bridge(self):
         pids = self._bridge_pids()
-        for pid in pids:
-            os.kill(pid, signal.SIGTERM)
-        for _ in range(50):  # the next bridge needs the port
-            if not any(Path(f'/proc/{pid}').exists() for pid in pids):
-                break
-            time.sleep(0.1)
+        for number, patience in ((signal.SIGTERM, 50), (signal.SIGKILL, 20)):  # the next bridge needs the port
+            pids = [pid for pid in pids if Path(f'/proc/{pid}').exists()]
+            for pid in pids:
+                _signal(pid, number)
+            for _ in range(patience):
+                if not any(Path(f'/proc/{pid}').exists() for pid in pids):
+                    break
+                time.sleep(0.1)
         (self.run / 'bridge.pid').unlink(missing_ok=True)
         self._release_memory()
 
@@ -328,6 +516,12 @@ class Emulator:
         one. That takes a couple of minutes on the robot's own clock."""
         if not self.pid():
             self.stop_bridge()
+            # A robot that is restarting itself has no process for a moment: the start its
+            # bridge asked for is waited for, and that robot, which has no bridge now, ended.
+            self._wait_for_start()
+            if self.pid():
+                return self.kill()
+            (self.run / 'launch.json').unlink(missing_ok=True)
             return 'not running'
         if timeout is None:
             timeout = 180 * self.timescale
@@ -335,14 +529,14 @@ class Emulator:
         # until the service it is waiting for has reported or been given up on, which with the
         # emulator's longer start-up time-outs can be many minutes. So the end of start-up comes first.
         self.wait_started(START_UP * self.timescale)
-        try:
-            self.execute('/sbin/poweroff', timeout=20)
-        except (OSError, TimeoutError, RuntimeError, ValueError):
-            pass
+        if not self._ask_to_shut_down():  # nothing to wait for
+            return self.kill() + (': the robot could not be asked to shut down '
+                                  '(neither its bridge nor its shell took the request)')
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if not self.pid():
                 self.stop_bridge()
+                (self.run / 'launch.json').unlink(missing_ok=True)
                 return 'shut down'
             time.sleep(0.5)
         try:  # what the robot has written goes to its disk before the power is cut
@@ -350,6 +544,24 @@ class Emulator:
         except (OSError, TimeoutError, RuntimeError, ValueError):
             pass
         return self.kill()
+
+    def _ask_to_shut_down(self):
+        """Have the robot's init shut it down: through the bridge, or, when that does not take
+        the request, typed into the root shell on its serial port. False if neither did."""
+        try:
+            self.execute('/sbin/poweroff', timeout=20)
+            return True
+        except TimeoutError:
+            return True  # it was handed over, and is taking its time
+        except (OSError, RuntimeError, ValueError):
+            pass
+        try:
+            with self._connect('shell.sock') as shell:
+                shell.sendall(b'\nsync; /sbin/poweroff\n')
+                time.sleep(0.5)  # until QEMU has read it
+            return True
+        except OSError:
+            return False
 
     def kill(self):
         pid = self.pid()
@@ -362,12 +574,15 @@ class Emulator:
                 break
             time.sleep(0.1)
         else:
-            os.kill(pid, signal.SIGKILL)
+            if pid:
+                _signal(pid, signal.SIGKILL)
         self.stop_bridge()
+        if not self.pid():
+            (self.run / 'launch.json').unlink(missing_ok=True)
         return 'powered off'
 
     def _release_memory(self):
-        if not self.status():
+        if not self.pid():
             self.ram.unlink(missing_ok=True)
 
     # -- shell -----------------------------------------------------------------------------
@@ -376,14 +591,36 @@ class Emulator:
 
         The command goes through the host bridge to the guest agent (vhw/init.c)."""
         request = urllib.request.Request(f'http://127.0.0.1:{BRIDGE_PORT}/exec?timeout={timeout}',
-                                         data=command.encode(), method='POST')
+                                         data=command.encode(), headers=self.bridge_headers(), method='POST')
         try:
             with urllib.request.urlopen(request, timeout=timeout + 10) as reply:
                 result = json.load(reply)
         except urllib.error.HTTPError as error:
-            message = json.load(error).get('error', str(error))
-            raise (TimeoutError if error.code == 504 else RuntimeError)(message) from None
+            raise (TimeoutError if error.code == 504 else RuntimeError)(_refusal(error)) from None
         return result['status'], result['output']
+
+    def attach(self, name):
+        """Interactive terminal on the 'console' or 'shell' port. Ctrl-] leaves."""
+        with self._connect(f'{name}.sock', timeout=None) as s:
+            saved = termios.tcgetattr(sys.stdin)
+            print(f'{name}: Ctrl-] to leave', flush=True)
+            try:
+                tty.setraw(sys.stdin)
+                s.sendall(b'\n')
+                while True:
+                    ready, _, _ = select.select([s, sys.stdin], [], [])
+                    if s in ready:
+                        data = s.recv(65536)
+                        if not data:
+                            return
+                        os.write(sys.stdout.fileno(), data)
+                    if sys.stdin in ready:
+                        data = os.read(sys.stdin.fileno(), 4096)
+                        if not data or b'\x1d' in data:
+                            return
+                        s.sendall(data)
+            finally:
+                termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
 
     def log_mark(self):
         """A place in the robot's system log, to read on from later with log_since()."""
@@ -413,13 +650,13 @@ class Emulator:
         """Write a file in the guest, through the host bridge and the guest agent."""
         request = urllib.request.Request(
             f'http://127.0.0.1:{BRIDGE_PORT}/put?path={urllib.parse.quote(path)}&timeout={timeout}',
-            data=data, method='POST')
+            data=data, headers=self.bridge_headers(), method='POST')
         try:
             with urllib.request.urlopen(request, timeout=timeout + 10) as reply:
-                if json.load(reply)['status']:
+                if json.load(reply).get('status'):
                     raise RuntimeError(f'The robot could not write {path}')
         except urllib.error.HTTPError as error:
-            raise RuntimeError(json.load(error).get('error', str(error))) from None
+            raise RuntimeError(f'The robot could not write {path}: {_refusal(error)}') from None
 
     # -- skills ----------------------------------------------------------------------------
     def _system_manager(self, path, body=None, timeout=60):
@@ -444,16 +681,17 @@ class Emulator:
             name = json.loads((directory / 'package.json').read_text())['name']
         except (OSError, ValueError, KeyError):
             raise SystemExit(f'{directory} is not a skill: it has no package.json with a name') from None
-        if not re.fullmatch(r'(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*', name):
+        if not SKILL_NAME.fullmatch(name):
             raise SystemExit(f'Not a name a skill can be installed under: {name!r}')
         packed = io.BytesIO()
         with tarfile.open(fileobj=packed, mode='w:gz') as archive:
             archive.add(directory, arcname='.')
         parcel, target = '/dev/shm/robot-emu-skill.tgz', f'{DEVELOPER_SKILLS}/{name}'
         self.put(parcel, packed.getvalue())
-        code, output = self.execute(
-            f"rm -rf '{target}' && mkdir -p '{target}' && tar -xzf {parcel} -C '{target}' && rm {parcel} "
-            f"&& chown -R jibo-skill:jibo-skill '{target}' && chmod -R u+rwX,go+rX '{target}'", timeout=300)
+        code, output = self.execute(  # the parcel goes, whether or not it could be unpacked
+            f"rm -rf '{target}' && mkdir -p '{target}' && tar -xzf {parcel} -C '{target}' "
+            f"&& chown -R jibo-skill:jibo-skill '{target}' && chmod -R u+rwX,go+rX '{target}'; "
+            f"status=$?; rm -f {parcel}; exit $status", timeout=300)
         if code:
             raise SystemExit(f'The robot could not unpack the skill: {output.strip()[-300:]}')
         deadline = time.monotonic() + 90 * self.timescale  # it looks for skills every so often
@@ -464,9 +702,11 @@ class Emulator:
         raise SystemExit(f'{name} is in {target}, and the system manager does not list it')
 
     def uninstall(self, name):
-        if not re.fullmatch(r'(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*', name):
+        if not SKILL_NAME.fullmatch(name or ''):
             raise SystemExit(f'Not a skill name: {name!r}')
-        self.execute(f"rm -rf '{DEVELOPER_SKILLS}/{name}'", timeout=120)
+        code, output = self.execute(f"rm -rf '{DEVELOPER_SKILLS}/{name}'", timeout=120)
+        if code:
+            raise SystemExit(f'The robot could not remove the skill: {output.strip()[-300:]}')
 
     def launch(self, name):
         """Have the system manager start a skill by name, in the robot's skill runtime."""
@@ -474,26 +714,3 @@ class Emulator:
 
     def terminate(self, name):
         self._system_manager('/skill/terminate', {'name': name})
-
-    def attach(self, name):
-        """Interactive terminal on the 'console' or 'shell' port. Ctrl-] leaves."""
-        with self._connect(f'{name}.sock', timeout=None) as s:
-            saved = termios.tcgetattr(sys.stdin)
-            print(f'{name}: Ctrl-] to leave', flush=True)
-            try:
-                tty.setraw(sys.stdin)
-                s.sendall(b'\n')
-                while True:
-                    ready, _, _ = select.select([s, sys.stdin], [], [])
-                    if s in ready:
-                        data = s.recv(65536)
-                        if not data:
-                            return
-                        os.write(sys.stdout.fileno(), data)
-                    if sys.stdin in ready:
-                        data = os.read(sys.stdin.fileno(), 4096)
-                        if not data or b'\x1d' in data:
-                            return
-                        s.sendall(data)
-            finally:
-                termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)

@@ -7,7 +7,7 @@
 Kinds in the lock file: deb (QEMU, make and their libraries, unpacked with dpkg-deb), kernel
 (Linux source), compiler (ARM cross GCC), zig (C compiler for the kernel's host-side tools),
 gl-source (sources for gl/build.sh, which unpacks them itself), qemu-source (QEMU's own source, built
-by qemu/build.sh), qemu-build (development packages for that build, unpacked into data/system/qemu/sysroot)
+by qemu/build.sh), qemu-build (development packages for that build, unpacked into data/system/qemu/sysroot),
 qemu-wheel (pip and setuptools, which QEMU's configure step asks for) and perf-tool (the `perf`
 profiler, unpacked into data/system/perf for tools/perf.sh).
 """
@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -26,7 +27,18 @@ from robotemu.paths import DOWNLOADS, PROFILES, REPO, SYSTEM  # noqa: E402
 
 UNPACKED = {'kernel': 'linux-3.10.104', 'compiler': 'gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabihf',
             'zig': 'zig-x86_64-linux-0.15.2'}
-HOST_TOOLS = ('curl', 'dpkg-deb', 'patch', 'debugfs', 'e2fsck', 'sgdisk')
+# e2fsck: for a clone with "strip_identity"; openssl: for a profile that maps cloud host names.
+HOST_TOOLS = ('curl', 'dpkg-deb', 'patch', 'debugfs', 'e2fsck', 'sgdisk', 'openssl')
+
+
+def unpack(archive, name):
+    """Unpack an archive that holds the one directory `name` into data/system. The directory
+    gets its place only once it is whole, so that an interrupted run is not taken for a
+    finished one."""
+    with tempfile.TemporaryDirectory(dir=SYSTEM, prefix=name + '.unpacking-') as work:
+        with tarfile.open(archive) as tar:
+            tar.extractall(work, filter='data')
+        (Path(work) / name).rename(SYSTEM / name)
 
 
 def check(lock):
@@ -43,7 +55,7 @@ def check(lock):
     for profile in sorted(PROFILES.glob('*.json')):
         data = image.load_profile(profile.stem)
         state = 'ok     ' if image.ready(data) else 'missing'
-        print(f"  {state} image for profile {profile.stem} (scripts/fetch-image {profile.stem})")
+        print(f"  {state} image for profile {profile.stem} ({image.how_to_get(data)})")
     return ok
 
 
@@ -67,8 +79,7 @@ def main():
             target.mkdir(parents=True, exist_ok=True)
             subprocess.run(['dpkg-deb', '-x', str(path), str(target)], check=True)
         elif entry['kind'] in UNPACKED and not (SYSTEM / UNPACKED[entry['kind']]).exists():
-            with tarfile.open(path) as archive:
-                archive.extractall(SYSTEM, filter='data')
+            unpack(path, UNPACKED[entry['kind']])
         print('verified', entry['name'], flush=True)
     print('Tools ready in', SYSTEM)
 

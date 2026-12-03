@@ -12,8 +12,16 @@ GL="$SYS/gl"
 export PATH="$SYS/gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabihf/bin:$SYS/host/usr/bin:/usr/bin:/bin"
 mkdir -p "$GL/py/distutils"
 cd "$GL"
+# A source directory gets its name once it is unpacked whole, so that an interrupted run is not
+# taken for a finished one.
 for archive in mesa-18.3.6.tar.xz zlib-1.2.8.tar.gz Mako-1.1.6.tar.gz MarkupSafe-2.0.1.tar.gz; do
-  [ -d "${archive%.tar.*}" ] || tar xf "$DATA/downloads/$archive"
+  name="${archive%.tar.*}"
+  [ -d "$name" ] && continue
+  rm -rf unpacking
+  mkdir unpacking
+  tar xf "$DATA/downloads/$archive" -C unpacking
+  mv "unpacking/$name" "$name"
+  rmdir unpacking
 done
 # Mesa's build scripts are Python, with the Mako template module. Its configure check also
 # wants distutils, which current Python no longer has; this is the part it uses.
@@ -36,7 +44,8 @@ export PYTHONPATH="$GL/py:$GL/Mako-1.1.6:$GL/MarkupSafe-2.0.1/src"
 
 if [ ! -f zlib/lib/libz.a ]; then
   (cd zlib-1.2.8 && CHOST=arm-linux-gnueabihf CC=arm-linux-gnueabihf-gcc CFLAGS="-O2 -fPIC" \
-     ./configure --static --prefix="$GL/zlib" && make -j"$(nproc)" install) > zlib-build.log 2>&1
+     ./configure --static --prefix="$GL/zlib" && make -j"$(nproc)" install) > zlib-build.log 2>&1 ||
+    { echo "zlib did not build; see $GL/zlib-build.log" >&2; exit 1; }
 fi
 
 FLAGS="-O2 -mcpu=cortex-a15 -mfpu=neon-vfpv4 -mfloat-abi=hard"
@@ -54,7 +63,8 @@ cd mesa-18.3.6
   --disable-vdpau --disable-va --disable-omx-bellagio --disable-llvm --disable-libunwind \
   --disable-valgrind --disable-asm --with-gallium-drivers= --with-dri-drivers= \
   --with-vulkan-drivers= --with-platforms= --with-osmesa-bits=8 --prefix="$GL/out" \
-  > "$GL/mesa-configure.log" 2>&1
+  > "$GL/mesa-configure.log" 2>&1 ||
+  { echo "Mesa could not be configured; see $GL/mesa-configure.log" >&2; exit 1; }
 # -k: one component (the driver configuration reader) needs a library we do not have and is
 # not part of the off-screen renderer.
 make -k -j"$(nproc)" > "$GL/mesa-build.log" 2>&1 || true

@@ -5,11 +5,15 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from robotemu import disk, image  # noqa: E402
+from robotemu import disk, image, emulator  # noqa: E402
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('profile')
 parser.add_argument('--force', action='store_true', help='replace an existing disk (its state is lost)')
 args = parser.parse_args()
 profile = image.load_profile(args.profile)
-print('disk', disk.build(profile, args.force))
+machine = emulator.Emulator(profile)
+with machine.exclusive():  # no start while the disk is built
+    if machine.status():  # it would go on running from the disk that was replaced
+        raise SystemExit('Stop the virtual robot first: its disk is in use.')
+    print('disk', disk.build(profile, args.force))

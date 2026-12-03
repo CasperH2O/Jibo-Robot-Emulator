@@ -5,9 +5,10 @@
     scripts/emu <profile> start --mode M  boot it in robot mode M from now on: normal (the main skill
                                          starts by itself) or int-developer (skills start when asked)
     scripts/emu <profile> status          running or not
-    scripts/emu <profile> stop            shut down cleanly (cuts the power if that takes too long)
+    scripts/emu <profile> stop            shut down cleanly (cuts the power if that takes too long;
+                                         --timeout S sets how long)
     scripts/emu <profile> kill            cut the power
-    scripts/emu <profile> exec '<cmd>'    run one shell command in the guest as root
+    scripts/emu <profile> exec '<cmd>'    run one shell command in the guest as root (--timeout S, 120)
     scripts/emu <profile> shell           interactive root shell   (Ctrl-] leaves)
     scripts/emu <profile> console         kernel and init messages (Ctrl-] leaves)
     scripts/emu <profile> bridge          restart the host bridge (emulated motor boards)
@@ -19,6 +20,8 @@
     scripts/emu <profile> restore NAME    put the disk back as it was then; what it holds now is lost
     scripts/emu <profile> snapshots       list them
     scripts/emu <profile> forget NAME     delete one
+
+One virtual robot runs at a time: they share the ports on this machine.
 """
 import argparse
 import sys
@@ -27,27 +30,38 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from robotemu import disk, image, emulator  # noqa: E402
 
+NAMED = {'install': 'the directory of a skill', 'uninstall': 'the name of a skill', 'launch': 'the name of a skill',
+         'terminate': 'the name of a skill', 'snapshot': 'a name for the snapshot', 'restore': 'the name of a snapshot',
+         'forget': 'the name of a snapshot'}
+THROUGH_BRIDGE = ('exec', 'skills', 'install', 'uninstall', 'launch', 'terminate')
+
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('profile')
 parser.add_argument('action', choices=('start', 'status', 'stop', 'kill', 'exec', 'shell', 'console', 'bridge',
                                        'snapshot', 'restore', 'snapshots', 'forget',
                                        'skills', 'install', 'uninstall', 'launch', 'terminate'))
 parser.add_argument('command', nargs='?')
-parser.add_argument('--timeout', type=int, default=120)
+parser.add_argument('--timeout', type=int, help='with exec: seconds the command may take (120); with stop: '
+                                                'seconds the shutdown may take before the power is cut')
 parser.add_argument('--mode', choices=('normal', 'int-developer', 'developer', 'oobe'),
                     help='with start: the robot mode to boot in, from this start on')
 parser.add_argument('--force', action='store_true', help='with snapshot: replace the one of that name')
 parser.add_argument('--again', action='store_true', help=argparse.SUPPRESS)  # the bridge's, after a restart
 args = parser.parse_args()
+if args.action in NAMED and not args.command:
+    parser.error(f'{args.action} needs {NAMED[args.action]}')
 machine = emulator.Emulator(image.load_profile(args.profile))
-if args.action in ('snapshot', 'restore') and machine.status():
-    raise SystemExit('Stop the virtual robot first: its disk is in use.')
+# What talks to a robot talks to this profile's: another one may be the one that runs.
+if args.action in THROUGH_BRIDGE:
+    machine.require_running()
+elif args.action in ('shell', 'console', 'bridge'):
+    machine.require_running(bridge=False)
 if args.action == 'start':
     print('started, pid', machine.start(args.mode, args.again))
 elif args.action == 'status':
     print(machine.status() or 'stopped')
 elif args.action == 'stop':
-    print(machine.stop())
+    print(machine.stop(args.timeout))
 elif args.action == 'kill':
     print(machine.kill())
 elif args.action == 'bridge':
@@ -63,10 +77,14 @@ elif args.action == 'uninstall':
 elif args.action in ('launch', 'terminate'):
     getattr(machine, args.action)(args.command)
     print('asked')
-elif args.action == 'snapshot':
-    print('kept as', disk.snapshot(machine.profile, args.command, args.force))
-elif args.action == 'restore':
-    print('disk put back from', disk.restore(machine.profile, args.command))
+elif args.action in ('snapshot', 'restore'):
+    with machine.exclusive():  # no start while the disk is copied
+        if machine.status():
+            raise SystemExit('Stop the virtual robot first: its disk is in use.')
+        if args.action == 'snapshot':
+            print('kept as', disk.snapshot(machine.profile, args.command, args.force))
+        else:
+            print('disk put back from', disk.restore(machine.profile, args.command))
 elif args.action == 'forget':
     disk.forget(machine.profile, args.command)
     print('deleted')
@@ -74,7 +92,10 @@ elif args.action == 'snapshots':
     for one in disk.snapshots(machine.profile):
         print(f"{one['name']:24} {one['taken']:20} {one['megabytes']:6} MB  {one['image']}")
 elif args.action == 'exec':
-    code, output = machine.execute(args.command or 'true', args.timeout)
+    try:
+        code, output = machine.execute(args.command or 'true', args.timeout or 120)
+    except (RuntimeError, TimeoutError) as error:
+        raise SystemExit(f'exec: {error}')
     print(output, end='')
     raise SystemExit(code)
 else:

@@ -66,6 +66,19 @@ def write(profile, settings):
         handle.write(struct.pack('<I', zlib.crc32(data)) + data)
 
 
+def kept(profile):
+    """The settings block as it is now, to put back with restore() if a start fails."""
+    with areas(profile)[1].open('rb') as handle:
+        handle.seek(ENV_OFFSET)
+        return handle.read(ENV_BYTES)
+
+
+def restore(profile, block):
+    with areas(profile)[1].open('r+b') as handle:
+        handle.seek(ENV_OFFSET)
+        handle.write(block)
+
+
 def _number(settings, name, default):
     try:
         return int(settings[name], 10)
