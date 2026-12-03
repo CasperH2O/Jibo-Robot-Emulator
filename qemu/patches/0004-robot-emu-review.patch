@@ -1,0 +1,757 @@
+robot-emulator: guards, a switch for the measuring and tidying for QEMU 8.2.2 (arm-softmmu), on top
+of 0001 to 0003. For A-profile AArch32 guests: nothing here changes what such a guest can
+observe, and nothing it runs gets slower.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+
+1. Guards for what 0001 to 0003 count on:
+   - exceptions and interrupts are entered without the big lock only on an A- or R-profile
+     processor (rv_arm_lockless_entry() in target/arm/internals.h). An M-profile processor's
+     exception entry goes to its interrupt controller, a device, and keeps upstream's lock;
+   - the performance monitor's hooks also count as active while MDCR_EL2.HPME is set on a
+     processor with EL2, where that bit switches counters on without PMCR.E;
+   - the short block lookup is offered only blocks for code in a page of RAM that have the
+     processor's ordinary cflags: a block for code anywhere else is made for one use;
+   - accel/tcg/cpu-exec.c refuses to build for anything but a 32-bit ARM target, and the two
+     files with the short floating-point ways refuse to build with -ffast-math.
+2. A seventh switch, 64, for the measuring: off unless asked for (RV_FLAGS in the environment,
+   whose default stays 63, or the monitor command "rv FLAGS"). Only while it is on does QEMU
+   read the clock around the big lock and keep the times in "info jit" (run_ns, wfi_ns,
+   bql_wait_ns, bql_hold_ns, bql_w0 to bql_w3), the BQLSITE table, and two new counters:
+   fp_fast and vec_fast, the scalar operations and the vectors answered the short way, which
+   smoke/fp-equal requires to rise. The other counters cost an addition each and stay on.
+   Times are on the monotonic clock, and so is the limit of the wait before sleeping for the
+   lock, which no longer reads a clock when the lock is free.
+3. Tidying: the unused first VFP_BINOP is gone; one function looks up a code page for both
+   kinds of caller; the number of counter sets has a name; a build with --enable-debug-tcg
+   compares the short lookup's block state with cpu_get_tb_cpu_state() every time; comments
+   say what is the case (what "irq" counts, who writes the last counter set, what RV_BQL_ALL
+   leaves out, which processors the board's page size holds for); include/exec/rvstats.h
+   carries its licence line.
+
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -46,10 +46,19 @@
+ #include "internal-target.h"
+ #include "exec/rvstats.h"
+ #if defined(TARGET_ARM)
+-#include "internals.h"   /* robot-emulator: arm_el_change_hooks_active() */
++#include "internals.h"   /* robot-emulator: rv_arm_lockless_entry() */
+ #endif
+ 
+-RvStats rv_stats[17];
++/*
++ * robot-emulator: the jump cache key below keeps the address space above a 32-bit pc, and the
++ * paths without the big lock count on every other change of interrupt_request being atomic,
++ * which was checked for this target only.
++ */
++#if !defined(TARGET_ARM) || TARGET_LONG_BITS != 32
++#error "the robot-emulator changes are for arm-softmmu only (A-profile AArch32 guests)"
++#endif
++
++RvStats rv_stats[RV_STATS_SLOTS];
+ bool rv_bql_all;
+ unsigned rv_flags = RV_F_ALL;
+ unsigned rv_spin_us = 50;
+@@ -275,14 +284,17 @@
+ }
+ 
+ /*
+- * robot-emulator: the copies the short lookup uses. Only a block found for this processor's
+- * ordinary cflags is offered to it.
++ * robot-emulator: the copies the short lookup uses. Only a block that has this processor's
++ * ordinary cflags is offered to it, and only one for code in a page of RAM: a block for
++ * code anywhere else is made for one use (tb_gen_code) and is not told when that code
++ * changes.
+  */
+ static inline void rv_jc_note(CPUState *cpu, unsigned hash, TranslationBlock *tb,
+-                              uint64_t cs_base, uint32_t flags, uint32_t cflags)
++                              uint64_t cs_base, uint32_t flags)
+ {
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
+-    bool plain = cflags == cpu->tcg_cflags && cs_base <= UINT32_MAX;
++    bool plain = tb_cflags(tb) == cpu->tcg_cflags && tb_page_addr0(tb) != -1 &&
++                 cs_base <= UINT32_MAX;
+ 
+     jc->array[hash].code = plain ? tb->tc.ptr : NULL;
+     jc->array[hash].flags = flags;
+@@ -291,8 +303,10 @@
+ 
+ #ifdef TARGET_ARM
+ /*
+- * robot-emulator: cpu_get_tb_cpu_state() for the one case that matters to speed, an A-profile
+- * processor in AArch32 state that is not being single-stepped. False: use the full one.
++ * robot-emulator: cpu_get_tb_cpu_state() (target/arm/helper.c) for the one case that matters to
++ * speed, an A- or R-profile processor in AArch32 state that is not being single-stepped.
++ * False: use the full one. The two must change together; a build with --enable-debug-tcg
++ * compares them at every short lookup.
+  */
+ static inline bool rv_arm_tb_state(CPUARMState *env, vaddr *pc,
+                                    uint64_t *cs_base, uint32_t *pflags)
+@@ -377,7 +391,7 @@
+         /* (a block that runs on into a second page is only as global as that page is) */
+         jc->array[hash].pc = pc | (global && tb_page_addr1(tb) == -1 && (rv_flags & RV_F_JCTAG)
+                                    ? RV_JC_GLOBAL : cpu->rv_jc_tag);
+-        rv_jc_note(cpu, hash, tb, cs_base, flags, cflags);
++        rv_jc_note(cpu, hash, tb, cs_base, flags);
+         /* Ensure pc is written first. */
+         qatomic_store_release(&jc->array[hash].tb, tb);
+     } else {
+@@ -531,6 +545,14 @@
+      * times a second; everything the answer depends on is in one jump cache entry.
+      */
+     if (likely(rv_flags & RV_F_LOOKUP) && likely(rv_arm_tb_state(env, &pc, &cs_base, &flags))) {
++#ifdef CONFIG_DEBUG_TCG
++        vaddr full_pc;
++        uint64_t full_cs_base;
++        uint32_t full_flags;
++
++        cpu_get_tb_cpu_state(env, &full_pc, &full_cs_base, &full_flags);
++        tcg_debug_assert(full_pc == pc && full_cs_base == cs_base && full_flags == flags);
++#endif
+         if (likely(!cpu->singlestep_enabled && !qatomic_read(&one_insn_per_tb) &&
+                    !qemu_loglevel_mask(CPU_LOG_TB_NOCHAIN | CPU_LOG_TB_CPU | CPU_LOG_EXEC) &&
+                    QTAILQ_EMPTY(&cpu->breakpoints))) {
+@@ -888,16 +910,16 @@
+             CPUClass *cc = CPU_GET_CLASS(cpu);
+ #if defined(TARGET_ARM)
+             /*
+-             * robot-emulator: a system call, an undefined instruction or an abort changes only
+-             * this processor's own state (and the exception-level hooks, which are not
+-             * active unless a performance counter is enabled); the big lock around it only
+-             * made the processors wait for each other.
++             * robot-emulator: on an A- or R-profile processor a system call, an undefined
++             * instruction or an abort changes only this processor's own state (and the
++             * exception-level hooks, which are not active unless a performance counter is
++             * enabled); the big lock around it only made the processors wait for each other.
+              */
+             if (!rv_bql_all &&
+                 (cpu->exception_index == EXCP_SWI || cpu->exception_index == EXCP_UDEF ||
+                  cpu->exception_index == EXCP_PREFETCH_ABORT ||
+                  cpu->exception_index == EXCP_DATA_ABORT) &&
+-                !arm_el_change_hooks_active(ARM_CPU(cpu))) {
++                rv_arm_lockless_entry(ARM_CPU(cpu))) {
+                 cc->tcg_ops->do_interrupt(cpu);
+             } else
+ #endif
+@@ -982,16 +1004,17 @@
+         }
+ #if defined(TARGET_ARM)
+         /*
+-         * robot-emulator: nor do ARM's own interrupt lines need the lock. Whether one is taken
+-         * depends on this processor's own mask bits, and taking it only enters the
+-         * exception; the guest acknowledges the interrupt at the controller afterwards,
+-         * which is a device access with the lock. Upstream's lock is for the targets whose
+-         * interrupt controller is asked from here (x86's APIC).
++         * robot-emulator: nor do the interrupt lines of an A- or R-profile processor need the
++         * lock. Whether one is taken depends on this processor's own mask bits, and taking
++         * it only enters the exception; the guest acknowledges the interrupt at the
++         * controller afterwards, which is a device access with the lock. Upstream's lock is
++         * for the processors whose interrupt controller is asked from here (x86's APIC,
++         * M-profile's NVIC: rv_arm_lockless_entry() leaves those to it).
+          */
+         if (!rv_bql_all && !cpu->singlestep_enabled && replay_mode == REPLAY_MODE_NONE &&
+             !(qatomic_read(&cpu->interrupt_request) &
+               ~(CPU_INTERRUPT_HARD | CPU_INTERRUPT_FIQ | CPU_INTERRUPT_EXITTB)) &&
+-            !arm_el_change_hooks_active(ARM_CPU(cpu))) {
++            rv_arm_lockless_entry(ARM_CPU(cpu))) {
+             CPUClass *cc = CPU_GET_CLASS(cpu);
+ 
+             interrupt_request = qatomic_read(&cpu->interrupt_request);
+@@ -1211,7 +1234,7 @@
+                 jc = cpu->tb_jmp_cache;
+                 if (cflags & CF_PCREL) {
+                     jc->array[h].pc = pc | cpu->rv_jc_tag;
+-                    rv_jc_note(cpu, h, tb, cs_base, flags, cflags);
++                    rv_jc_note(cpu, h, tb, cs_base, flags);
+                     /* Ensure pc is written first. */
+                     qatomic_store_release(&jc->array[h].tb, tb);
+                 } else {
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -1617,8 +1617,8 @@
+  * NOTE: This function will trigger an exception if the page is
+  * not executable.
+  */
+-tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
+-                                        void **hostp)
++static tb_page_addr_t rv_page_addr_code(CPUArchState *env, vaddr addr,
++                                        void **hostp, bool *global)
+ {
+     CPUTLBEntryFull *full;
+     void *p;
+@@ -1637,29 +1637,28 @@
+     if (hostp) {
+         *hostp = p;
+     }
++#ifdef TARGET_ARM
++    if (global) {
++        *global = full->extra.arm.rv_global;
++    }
++#endif
+     return qemu_ram_addr_from_host_nofail(p);
+ }
+ 
++tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
++                                        void **hostp)
++{
++    return rv_page_addr_code(env, addr, hostp, NULL);
++}
++
+ /*
+  * robot-emulator: get_page_addr_code(), and whether the page's mapping is global (known for
+  * ARM's short page table descriptors; false when not known).
+  */
+ tb_page_addr_t rv_get_page_addr_code(CPUArchState *env, vaddr addr, bool *global)
+ {
+-    CPUTLBEntryFull *full;
+-    void *p;
+-
+     *global = false;
+-    (void)probe_access_internal(env_cpu(env), addr, 1, MMU_INST_FETCH,
+-                                cpu_mmu_index(env, true), false,
+-                                &p, &full, 0, false);
+-    if (p == NULL || full->lg_page_size < TARGET_PAGE_BITS) {
+-        return -1;
+-    }
+-#ifdef TARGET_ARM
+-    *global = full->extra.arm.rv_global;
+-#endif
+-    return qemu_ram_addr_from_host_nofail(p);
++    return rv_page_addr_code(env, addr, NULL, global);
+ }
+ 
+ /* Load/store with atomicity primitives. */
+--- a/accel/tcg/monitor.c
++++ b/accel/tcg/monitor.c
+@@ -156,7 +156,7 @@
+     size_t nb_tbs, flush_full, flush_part, flush_elide;
+ 
+     g_string_append_printf(buf, "RVFLAGS %u spin_us=%u\n", rv_flags, rv_spin_us);
+-    for (int i = 0; i < 17; i++) {
++    for (int i = 0; i < RV_STATS_SLOTS; i++) {
+         RvStats *s = &rv_stats[i];
+ 
+         g_string_append_printf(buf, "RVSTATS %d jc_hit=%" PRIu64 " ht_hit=%" PRIu64
+@@ -167,12 +167,14 @@
+                                " wfi_count=%" PRIu64 " run_ns=%" PRIu64 " mmio=%" PRIu64
+                                " irq=%" PRIu64 " bql_hold_ns=%" PRIu64 " bql_w0=%" PRIu64
+                                " bql_w1=%" PRIu64 " bql_w2=%" PRIu64 " bql_w3=%" PRIu64
+-                               " fast_hit=%" PRIu64 "\n", i,
++                               " fast_hit=%" PRIu64 " fp_fast=%" PRIu64
++                               " vec_fast=%" PRIu64 "\n", i,
+                                s->jc_hit, s->ht_hit, s->translate, s->tlb_flush_work,
+                                s->tlb_flush_ctxid, s->tlb_flush_page, s->tlb_fill,
+                                s->bql_wait_ns, s->bql_taken, s->wfi_ns, s->wfi_count,
+                                s->run_ns, s->mmio, s->irq, s->bql_hold_ns, s->bql_w[0], s->bql_w[1],
+-                               s->bql_w[2], s->bql_w[3], s->fast_hit);
++                               s->bql_w[2], s->bql_w[3], s->fast_hit, s->fp_fast,
++                               s->vec_fast);
+     }
+     for (int i = 0; i < RV_BQL_SITES && rv_bql_sites[i].file; i++) {
+         g_string_append_printf(buf, "BQLSITE %s:%d taken=%" PRIu64 " wait_ns=%" PRIu64 "\n",
+@@ -270,7 +272,7 @@
+ 
+ type_init(hmp_tcg_register);
+ 
+-/* robot-emulator: "rv FLAGS [SPIN_US]" sets the run-time switches of the speed changes. */
++/* robot-emulator: "rv FLAGS [SPIN_US]" sets the run-time switches (RV_F_* in exec/rvstats.h). */
+ void hmp_rv(Monitor *mon, const QDict *qdict)
+ {
+     unsigned flags = qdict_get_int(qdict, "flags");
+--- a/accel/tcg/tcg-accel-ops-mttcg.c
++++ b/accel/tcg/tcg-accel-ops-mttcg.c
+@@ -92,12 +92,14 @@
+     do {
+         if (cpu_can_run(cpu)) {
+             int r;
+-            int64_t started = get_clock_realtime();
++            int64_t started = RV_STATS_CLOCK();
+ 
+             qemu_mutex_unlock_iothread();
+             r = tcg_cpus_exec(cpu);
+             qemu_mutex_lock_iothread();
+-            RVS(cpu)->run_ns += get_clock_realtime() - started;
++            if (started && (rv_flags & RV_F_STATS)) {
++                RVS(cpu)->run_ns += get_clock() - started;
++            }
+             switch (r) {
+             case EXCP_DEBUG:
+                 cpu_handle_guest_debug(cpu);
+--- a/hmp-commands.hx
++++ b/hmp-commands.hx
+@@ -455,14 +455,14 @@
+         .name       = "rv",
+         .args_type  = "flags:i,spin:i?",
+         .params     = "flags [spin_us]",
+-        .help       = "robot-emulator: run-time switches of the speed changes",
++        .help       = "robot-emulator: run-time switches of the speed changes and the measuring",
+         .cmd        = hmp_rv,
+     },
+ #endif
+ 
+ SRST
+ ``rv`` *flags* [*spin_us*]
+-  robot-emulator: run-time switches of the speed changes.
++  robot-emulator: run-time switches of the speed changes and of the measuring (64).
+ ERST
+ 
+     {
+--- a/hw/arm/vexpress.c
++++ b/hw/arm/vexpress.c
+@@ -773,10 +773,12 @@
+     mc->ignore_memory_transaction_failures = true;
+     mc->default_ram_id = "vexpress.highmem";
+     /*
+-     * robot-emulator: both processors this board can have are ARMv7 with a VMSA, whose smallest
+-     * page is 4 KB. Without this the page size is settled at the 1 KB minimum before the
+-     * processors exist: four TLB entries to a guest page, and no direct jump between
+-     * blocks that are not in the same 1 KB. RV_PAGE_1K=1 in the environment keeps 1 KB.
++     * robot-emulator: the board's own processors (Cortex-A9, Cortex-A15) are ARMv7 with a VMSA,
++     * whose smallest page is 4 KB. Without this the page size is settled at the 1 KB
++     * minimum before the processors exist: four TLB entries to a guest page, and no direct
++     * jump between blocks that are not in the same 1 KB. Another processor asked for with
++     * -cpu that needs smaller pages is refused when it is created. RV_PAGE_1K=1 in the
++     * environment keeps 1 KB.
+      */
+     if (!getenv("RV_PAGE_1K")) {
+         mc->minimum_page_bits = 12;
+--- a/include/exec/rvstats.h
++++ b/include/exec/rvstats.h
+@@ -1,8 +1,11 @@
+ /*
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ *
+  * robot-emulator: counters for finding out where a guest's emulation time goes. One set per
+- * virtual processor (index 16: threads that are not one, the main loop above all), each on
+- * its own cache lines and written only by its own thread, so that counting costs next to
+- * nothing. Read with the monitor command "info jit".
++ * virtual processor, each on its own cache lines, so that counting costs next to nothing,
++ * and one more (the last) for the threads that are not one, the main loop above all:
++ * those write theirs while they hold the big lock. A machine with more than sixteen
++ * processors has two of them count in one set. Read with the monitor command "info jit".
+  */
+ #ifndef EXEC_RVSTATS_H
+ #define EXEC_RVSTATS_H
+@@ -18,23 +21,27 @@
+     uint64_t tlb_flush_ctxid; /* TLB flushes asked for by a write of CONTEXTIDR */
+     uint64_t tlb_flush_page;  /* single page or range flushes */
+     uint64_t tlb_fill;        /* entries added to the TLB */
+-    uint64_t bql_wait_ns;     /* time waiting for the big lock */
++    uint64_t bql_wait_ns;     /* time waiting for the big lock (RV_F_STATS) */
+     uint64_t bql_taken;       /* times the big lock was taken */
+-    uint64_t wfi_ns;          /* time asleep in wait-for-interrupt (includes the lock wait after) */
++    uint64_t wfi_ns;          /* time asleep in wait-for-interrupt, with the lock wait after (RV_F_STATS) */
+     uint64_t wfi_count;       /* times it slept */
+-    uint64_t run_ns;          /* time executing guest code */
++    uint64_t run_ns;          /* time executing guest code (RV_F_STATS) */
+     uint64_t mmio;            /* accesses to devices */
+-    uint64_t irq;             /* interrupts taken */
+-    uint64_t bql_hold_ns;     /* time the big lock was held */
+-    uint64_t bql_w[4];        /* waits for the big lock: under 2 us, 20 us, 200 us, longer */
++    uint64_t irq;             /* exceptions entered: interrupts, system calls, aborts */
++    uint64_t bql_hold_ns;     /* time the big lock was held (RV_F_STATS) */
++    uint64_t bql_w[4];        /* waits for the big lock: under 2 us, 20 us, 200 us, longer (RV_F_STATS) */
+     uint64_t fast_hit;        /* block found by the short lookup */
+-    uint64_t pad[4];          /* a multiple of the cache line */
++    uint64_t fp_fast;         /* scalar add, subtract, multiply, divide answered the short way (RV_F_STATS) */
++    uint64_t vec_fast;        /* vectors answered the short way (RV_F_STATS) */
++    uint64_t pad[2];          /* a multiple of the cache line */
+ } RvStats __attribute__((aligned(64)));
+ 
+-extern RvStats rv_stats[17];
++#define RV_STATS_SLOTS 17     /* sixteen processors and the other threads */
++extern RvStats rv_stats[RV_STATS_SLOTS];
+ 
+ /* RV_BQL_ALL=1 takes the big lock again in all the places where it was taken out
+- * (counter reads, exceptions, interrupts, exception-level hooks). */
++ * (counter reads, exceptions, interrupts, exception return). The exception-level hooks
++ * that would do nothing are still left out. */
+ extern bool rv_bql_all;
+ 
+ /* Run-time switches for the speed changes (monitor command "rv FLAGS [SPIN_US]"). */
+@@ -46,9 +53,27 @@
+ #define RV_F_CPSR    8   /* no hflags rebuild when a CPSR write changes none of its inputs */
+ #define RV_F_JCTAG   16  /* jump caches survive a change of address space and the end of a block */
+ #define RV_F_VEC     32  /* short single-precision vector arithmetic */
+-#define RV_F_ALL     63
++#define RV_F_ALL     63  /* the speed changes: what is on when nothing is said */
++/* Measuring, off unless asked for: the times in RvStats, who takes the big lock, and the
++ * floating-point short ways taken. It costs clock reads at every taking of the lock. */
++#define RV_F_STATS   64
+ 
+-/* Who takes the big lock: one row per place that does, filled in by the taker, under the lock. */
++/*
++ * The time for a measurement, or 0 while measuring is off: no clock is read then. On the
++ * monotonic clock, so that a step of the host's wall clock does not end up in a duration.
++ */
++#define RV_STATS_CLOCK() (unlikely(rv_flags & RV_F_STATS) ? get_clock() : 0)
++
++/* Count one more in a field that is only kept while measuring is on. */
++#define RV_STATS_COUNT(field) \
++    do { \
++        if (unlikely(rv_flags & RV_F_STATS)) { \
++            RVS_THREAD()->field++; \
++        } \
++    } while (0)
++
++/* Who takes the big lock: one row per place that does, filled in by the taker, under the
++ * lock, while RV_F_STATS is on. */
+ typedef struct RvBqlSite {
+     const char *file;
+     int line;
+@@ -57,7 +82,7 @@
+ #define RV_BQL_SITES 48
+ extern RvBqlSite rv_bql_sites[RV_BQL_SITES];
+ 
+-#define RVS(cpu) (&rv_stats[(cpu) ? (cpu)->cpu_index & 15 : 16])
+-#define RVS_THREAD() (&rv_stats[current_cpu ? current_cpu->cpu_index & 15 : 16])
++#define RVS(cpu) (&rv_stats[(cpu) ? (cpu)->cpu_index & 15 : RV_STATS_SLOTS - 1])
++#define RVS_THREAD() RVS(current_cpu)
+ 
+ #endif
+--- a/system/cpus.c
++++ b/system/cpus.c
+@@ -412,7 +412,16 @@
+     qemu_cond_broadcast(&qemu_pause_cond);
+ }
+ 
+-static int64_t rv_bql_since;   /* when the big lock was last taken; written by its holder */
++/* robot-emulator: when the big lock was last taken, or 0 when not measured; written by its holder */
++static int64_t rv_bql_since;
++
++/* The holder is about to let go of the big lock at the time "now" (0: not measuring). */
++static inline void rv_bql_held_until(int64_t now)
++{
++    if (now && rv_bql_since) {
++        RVS_THREAD()->bql_hold_ns += now - rv_bql_since;
++    }
++}
+ 
+ void qemu_wait_io_event_common(CPUState *cpu)
+ {
+@@ -432,12 +441,14 @@
+             slept = true;
+             qemu_plugin_vcpu_idle_cb(cpu);
+         }
+-        int64_t started = get_clock_realtime();
++        int64_t started = RV_STATS_CLOCK();
+ 
+-        RVS(cpu)->bql_hold_ns += started - rv_bql_since;
++        rv_bql_held_until(started);
+         qemu_cond_wait(cpu->halt_cond, &qemu_global_mutex);
+-        rv_bql_since = get_clock_realtime();
+-        RVS(cpu)->wfi_ns += rv_bql_since - started;
++        rv_bql_since = RV_STATS_CLOCK();
++        if (started && rv_bql_since) {
++            RVS(cpu)->wfi_ns += rv_bql_since - started;
++        }
+         RVS(cpu)->wfi_count++;
+     }
+     if (slept) {
+@@ -503,43 +514,10 @@
+     return qemu_mutex_iothread_locked();
+ }
+ 
+-/*
+- * The BQL is taken from so many places that it is worth profiling the
+- * callers directly, instead of funneling them all through a single function.
+- */
+-void qemu_mutex_lock_iothread_impl(const char *file, int line)
++/* robot-emulator: a measured wait for the big lock, taken at file:line; called by the holder. */
++static void rv_bql_note_wait(RvStats *stats, const char *file, int line, int64_t waited)
+ {
+-    QemuMutexLockFunc bql_lock = qatomic_read(&qemu_bql_mutex_lock_func);
+-
+-    int64_t started = get_clock_realtime();
+-    RvStats *stats = RVS_THREAD();
+-
+-    g_assert(!qemu_mutex_iothread_locked());
+-    if (rv_flags & RV_F_SPIN) {
+-        /*
+-         * robot-emulator: the lock is held for a microsecond or so at a time, far less than it
+-         * takes a sleeping thread to be woken. Try for a while before sleeping.
+-         */
+-        int64_t limit = started + (int64_t)rv_spin_us * 1000;
+-
+-        for (unsigned i = 1; ; i++) {
+-            if (qemu_mutex_trylock_impl(&qemu_global_mutex, file, line) == 0) {
+-                goto locked;
+-            }
+-            if ((i & 7) == 0 && get_clock_realtime() > limit) {
+-                break;
+-            }
+-            cpu_relax();
+-        }
+-    }
+-    bql_lock(&qemu_global_mutex, file, line);
+-locked:
+-    set_iothread_locked(true);
+-    int64_t now = get_clock_realtime();
+-    int64_t waited = now - started;
+-    rv_bql_since = now;
+     stats->bql_wait_ns += waited;
+-    stats->bql_taken++;
+     stats->bql_w[waited < 2000 ? 0 : waited < 20000 ? 1 : waited < 200000 ? 2 : 3]++;
+     for (int i = 0; i < RV_BQL_SITES; i++) {
+         RvBqlSite *site = &rv_bql_sites[i];
+@@ -559,26 +537,74 @@
+     }
+ }
+ 
++/*
++ * robot-emulator: the lock is held for a microsecond or so at a time, far less than it takes a
++ * sleeping thread to be woken. Try for a while before sleeping. True when that got it.
++ * The clock is first read after a few tries, so that a free lock costs no clock read.
++ */
++static bool rv_bql_spin(const char *file, int line)
++{
++    int64_t limit = 0;
++
++    for (unsigned i = 1; ; i++) {
++        if (qemu_mutex_trylock_impl(&qemu_global_mutex, file, line) == 0) {
++            return true;
++        }
++        if ((i & 7) == 0) {
++            int64_t now = get_clock();
++
++            if (!limit) {
++                limit = now + (int64_t)rv_spin_us * 1000;
++            } else if (now > limit) {
++                return false;
++            }
++        }
++        cpu_relax();
++    }
++}
++
++/*
++ * The BQL is taken from so many places that it is worth profiling the
++ * callers directly, instead of funneling them all through a single function.
++ */
++void qemu_mutex_lock_iothread_impl(const char *file, int line)
++{
++    QemuMutexLockFunc bql_lock = qatomic_read(&qemu_bql_mutex_lock_func);
++    int64_t started = RV_STATS_CLOCK();
++    RvStats *stats = RVS_THREAD();
++
++    g_assert(!qemu_mutex_iothread_locked());
++    if (!(rv_flags & RV_F_SPIN) || !rv_bql_spin(file, line)) {
++        bql_lock(&qemu_global_mutex, file, line);
++    }
++    set_iothread_locked(true);
++    stats->bql_taken++;
++    rv_bql_since = RV_STATS_CLOCK();
++    if (started && rv_bql_since) {
++        rv_bql_note_wait(stats, file, line, rv_bql_since - started);
++    }
++}
++
+ void qemu_mutex_unlock_iothread(void)
+ {
+     g_assert(qemu_mutex_iothread_locked());
+-    RVS_THREAD()->bql_hold_ns += get_clock_realtime() - rv_bql_since;
++    rv_bql_held_until(RV_STATS_CLOCK());
+     set_iothread_locked(false);
+     qemu_mutex_unlock(&qemu_global_mutex);
+ }
+ 
+ void qemu_cond_wait_iothread(QemuCond *cond)
+ {
+-    RVS_THREAD()->bql_hold_ns += get_clock_realtime() - rv_bql_since;
++    rv_bql_held_until(RV_STATS_CLOCK());
+     qemu_cond_wait(cond, &qemu_global_mutex);
+-    rv_bql_since = get_clock_realtime();
++    rv_bql_since = RV_STATS_CLOCK();
+ }
+ 
+ void qemu_cond_timedwait_iothread(QemuCond *cond, int ms)
+ {
+-    RVS_THREAD()->bql_hold_ns += get_clock_realtime() - rv_bql_since;
++    rv_bql_held_until(RV_STATS_CLOCK());
+     qemu_cond_timedwait(cond, &qemu_global_mutex, ms);
+-    rv_bql_since = get_clock_realtime();
++    rv_bql_since = RV_STATS_CLOCK();
+ }
+ 
+ /* signal CPU creation */
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -10154,8 +10154,8 @@
+     env->uncached_cpsr = (env->uncached_cpsr & ~mask) | (val & mask);
+     /*
+      * robot-emulator: a kernel restores the interrupt mask with a write of the whole control
+-     * byte, thousands of times a second; when the mode, the endianness and IL come out
+-     * as they were, the hflags do too.
++     * byte, thousands of times a second; when the mode, the endianness, IL and PAN come
++     * out as they were, the hflags do too.
+      */
+     if ((rv_flags & RV_F_CPSR) &&
+         !((rv_before ^ env->uncached_cpsr) & (CPSR_M | CPSR_E | CPSR_IL | CPSR_PAN))) {
+@@ -12203,6 +12203,11 @@
+     return true;
+ }
+ 
++/*
++ * robot-emulator: rv_arm_tb_state() in accel/tcg/cpu-exec.c gives the same answer for an A- or
++ * R-profile processor in AArch32 state, for the short block lookup. The two must change
++ * together.
++ */
+ void cpu_get_tb_cpu_state(CPUARMState *env, vaddr *pc,
+                           uint64_t *cs_base, uint32_t *pflags)
+ {
+--- a/target/arm/internals.h
++++ b/target/arm/internals.h
+@@ -666,22 +666,34 @@
+ #endif
+ 
+ /*
++ * robot-emulator: whether the performance monitor may be counting. Its counters are switched on
++ * by PMCR.E, and on a processor with EL2 those reserved for the hypervisor by MDCR_EL2.HPME
++ * instead (pmu_counter_enabled() in helper.c; HPME is taken as it is written, which errs
++ * towards "counting").
++ */
++static inline bool rv_arm_pmu_counting(CPUARMState *env)
++{
++    return (env->cp15.c9_pmcr & 1 /* PMCR.E */) ||
++           (arm_feature(env, ARM_FEATURE_EL2) && (env->cp15.mdcr_el2 & MDCR_HPME));
++}
++
++/*
+  * robot-emulator: whether any EL change hook would do anything. Every CPU with a performance
+  * monitor has two, which bring the counters up to date at each change of exception level;
+- * while no counter is enabled (PMCR.E clear, which is how a guest that does not use the
+- * monitor leaves it) they change nothing a guest can see, and they need the big lock.
++ * while no counter can be counting (which is how a guest that does not use the monitor
++ * leaves it) they change nothing a guest can see, and they need the big lock.
+  */
+ static inline bool arm_el_change_hooks_active(ARMCPU *cpu)
+ {
+     ARMELChangeHook *hook;
+ 
+     QLIST_FOREACH(hook, &cpu->pre_el_change_hooks, node) {
+-        if (hook->hook != pmu_pre_el_change || (cpu->env.cp15.c9_pmcr & 1 /* PMCR.E */)) {
++        if (hook->hook != pmu_pre_el_change || rv_arm_pmu_counting(&cpu->env)) {
+             return true;
+         }
+     }
+     QLIST_FOREACH(hook, &cpu->el_change_hooks, node) {
+-        if (hook->hook != pmu_post_el_change || (cpu->env.cp15.c9_pmcr & 1 /* PMCR.E */)) {
++        if (hook->hook != pmu_post_el_change || rv_arm_pmu_counting(&cpu->env)) {
+             return true;
+         }
+     }
+@@ -689,6 +701,17 @@
+ }
+ 
+ /*
++ * robot-emulator: whether this processor may enter an exception or take an interrupt without the
++ * big lock (cpu_handle_exception and cpu_handle_interrupt in accel/tcg/cpu-exec.c). Not an
++ * M-profile one: its exception entry pends and acknowledges at the interrupt controller,
++ * which is a device and needs the lock.
++ */
++static inline bool rv_arm_lockless_entry(ARMCPU *cpu)
++{
++    return !arm_feature(&cpu->env, ARM_FEATURE_M) && !arm_el_change_hooks_active(cpu);
++}
++
++/*
+  * robot-emulator: what this processor's jump cache entries are tagged with (see CPUState.rv_jc_tag
+  * and accel/tcg/cpu-exec.c): the CONTEXTIDR of the security state it is in. Called when
+  * that register is written and whenever the hflags are rebuilt, which every change of
+--- a/target/arm/tcg/vec_helper.c
++++ b/target/arm/tcg/vec_helper.c
+@@ -1199,7 +1199,7 @@
+ /*
+  * robot-emulator: single-precision vector add, subtract, multiply and multiply-accumulate without a
+  * call into softfloat for each element, in the cases where the host's result is softfloat's
+- * and no status flag changes. These are the cases in which softfloat itself takes the host's
++ * and no status flag changes. These are cases in which softfloat itself takes the host's
+  * result (float32_gen2 in fpu/softfloat.c): inexact already raised, rounding to nearest,
+  * every operand zero or normal, the result normal and above the smallest normal. And two
+  * kinds that softfloat works out the long way, with an outcome that is known beforehand:
+@@ -1215,6 +1215,9 @@
+  * whole vector, before any element is written. Two lanes are done as four, the other two
+  * zero.
+  */
++#ifdef __FAST_MATH__
++#error "the short floating-point ways need the host's arithmetic to follow IEEE 754"
++#endif
+ #pragma STDC FP_CONTRACT OFF
+ typedef uint32_t RvU4 __attribute__((vector_size(16)));
+ typedef int32_t RvI4 __attribute__((vector_size(16)));
+@@ -1319,6 +1322,7 @@
+         RvU4 good = { ~0u, ~0u, ~0u, ~0u };                                \
+         RvU4 r = SETTLE(a, b, (RvU4)((RvF4)a OP (RvF4)b), plain, &good);       \
+         if (likely(rv_all(good))) {                                        \
++            RV_STATS_COUNT(vec_fast);                                      \
+             rv_store(d, r, oprsz);                                         \
+             clear_tail(d, oprsz, simd_maxsz(desc));                        \
+             return;                                                        \
+@@ -1469,6 +1473,7 @@
+         RvU4 product = rv_product(a, b, (RvU4)((RvF4)a * (RvF4)b), plain, &good); \
+         RvU4 r = rv_sum(c, product, (RvU4)((RvF4)c OP (RvF4)product), plain, &good); \
+         if (likely(rv_all(good))) {                                        \
++            RV_STATS_COUNT(vec_fast);                                      \
+             rv_store(d, r, oprsz);                                         \
+             clear_tail(d, oprsz, simd_maxsz(desc));                        \
+             return;                                                        \
+--- a/target/arm/vfp_helper.c
++++ b/target/arm/vfp_helper.c
+@@ -256,31 +256,17 @@
+ 
+ #define VFP_HELPER(name, p) HELPER(glue(glue(vfp_,name),p))
+ 
+-#define VFP_BINOP(name) \
+-dh_ctype_f16 VFP_HELPER(name, h)(dh_ctype_f16 a, dh_ctype_f16 b, void *fpstp) \
+-{ \
+-    float_status *fpst = fpstp; \
+-    return float16_ ## name(a, b, fpst); \
+-} \
+-float32 VFP_HELPER(name, s)(float32 a, float32 b, void *fpstp) \
+-{ \
+-    float_status *fpst = fpstp; \
+-    return float32_ ## name(a, b, fpst); \
+-} \
+-float64 VFP_HELPER(name, d)(float64 a, float64 b, void *fpstp) \
+-{ \
+-    float_status *fpst = fpstp; \
+-    return float64_ ## name(a, b, fpst); \
+-}
+-#undef VFP_BINOP
+-
+ /*
+- * robot-emulator: a shorter way to the answer softfloat itself takes from the host's arithmetic
+- * (float32_gen2 and float64_gen2 in fpu/softfloat.c): inexact already raised, rounding to
+- * nearest, no flushing of inputs, operands zero or normal (a normal divisor), and a result
+- * that is normal and above the smallest normal. Then the host's result is softfloat's and
+- * no flag changes. In every other case softfloat decides, as before.
++ * robot-emulator: a shorter way to the host's answer, in cases in which softfloat itself takes
++ * the answer from the host's arithmetic (float32_gen2 and float64_gen2 in
++ * fpu/softfloat.c): inexact already raised, rounding to nearest, no flushing of inputs,
++ * operands zero or normal (a normal divisor), and a result that is normal and above the
++ * smallest normal. Then the host's result is softfloat's and no flag changes. In every
++ * other case softfloat decides, as before.
+  */
++#ifdef __FAST_MATH__
++#error "the short floating-point ways need the host's arithmetic to follow IEEE 754"
++#endif
+ static inline bool rv_fp_plain(const float_status *s)
+ {
+     return (rv_flags & RV_F_FP) && (s->float_exception_flags & float_flag_inexact) &&
+@@ -313,6 +299,7 @@
+         union { uint32_t i; float f; } x = { .i = a }, y = { .i = b }, r; \
+         r.f = x.f op y.f; \
+         if (likely(RV_S_RESULT(r.i))) { \
++            RV_STATS_COUNT(fp_fast); \
+             return r.i; \
+         } \
+     } \
+@@ -325,6 +312,7 @@
+         union { uint64_t i; double f; } x = { .i = a }, y = { .i = b }, r; \
+         r.f = x.f op y.f; \
+         if (likely(RV_D_RESULT(r.i))) { \
++            RV_STATS_COUNT(fp_fast); \
+             return r.i; \
+         } \
+     } \

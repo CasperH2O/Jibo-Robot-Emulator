@@ -1,15 +1,23 @@
 robot-emulator: speed changes for QEMU 8.2.2 (arm-softmmu), for running the robot's software in real time.
 
-Both changes are inside the emulator; what the guest can observe is unchanged. docs/PERFORMANCE.md
-says what they are for and what they measured.
+SPDX-License-Identifier: GPL-2.0-or-later
+
+Both changes are inside the emulator, and are for A-profile AArch32 guests (the robot's
+processors are Cortex-A15): 0004 leaves every other ARM processor on upstream's paths and
+refuses to build for another target. What such a guest can observe is unchanged.
+docs/PERFORMANCE.md says what they are for and what they measured.
 
 1. Counters (include/exec/rvstats.h): per virtual processor, and for who takes the big lock
    (QEMU's global mutex), by place in the source; printed by the monitor command "info jit".
+   0004 puts the times among them behind a switch that is off unless asked for.
 2. The big lock is no longer taken where it only made the virtual processors wait for each
    other: reads of the timer counter, system calls and aborts, ARM interrupt lines, and the
-   exception-level hooks of the performance monitor while no counter is enabled. Every change
-   of CPUState.interrupt_request is atomic, since some are made without the lock now.
-   RV_BQL_ALL=1 in QEMU's environment takes the lock again in all those places.
+   exception-level hooks of the performance monitor while no counter is enabled (PMCR.E; 0004
+   adds the hypervisor's MDCR_EL2.HPME). Every change of CPUState.interrupt_request that is
+   made while the processors run is atomic, since some are made without the lock now; reset
+   and the loading of a saved state, which happen while they are stopped, are as they were.
+   RV_BQL_ALL=1 in QEMU's environment takes the lock again in those places, except that hooks
+   which would do nothing are still not called.
 
 --- a/accel/tcg/cpu-exec.c
 +++ b/accel/tcg/cpu-exec.c

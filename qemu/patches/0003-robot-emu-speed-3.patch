@@ -1,21 +1,26 @@
 robot-emulator: a short way through NEON single-precision vector arithmetic for QEMU 8.2.2
-(arm-softmmu), on top of 0001 and 0002. It changes nothing the guest can observe.
+(arm-softmmu), on top of 0001 and 0002, for A-profile AArch32 guests. Results and status flags
+are those of QEMU's softfloat, so it changes nothing the guest can observe.
 docs/PERFORMANCE.md says what it is for and what it measured.
+
+SPDX-License-Identifier: GPL-2.0-or-later
 
 A sixth switch, 32 (RV_FLAGS in the environment, default now 63, all on; the monitor command
 "rv FLAGS" changes it while running): the helpers for vector add, subtract, multiply,
 multiply-accumulate and multiply-subtract of single-precision lanes (VADD, VSUB, VMUL, VMLA,
 VMLS; target/arm/tcg/vec_helper.c) compute a whole vector with the host's arithmetic, without
 a call into softfloat for each lane, when every lane is a case whose outcome is the host's:
-- the cases in which softfloat itself takes the host's result (inexact already raised,
-  rounding to nearest, operands zero or normal, a result normal and above the smallest normal);
+- cases in which softfloat itself takes the host's result (inexact already raised, rounding
+  to nearest, operands zero or normal, a result normal and above the smallest normal);
 - a result that is exactly zero (a product with a zero operand, a sum or difference that comes
   to zero), which softfloat works out the long way to the same zero and no flag;
 - with flush-to-zero in force and its flag already raised, a result below the smallest normal,
   which softfloat makes a zero of the same sign, raising that flag and no other.
 Any other lane (a subnormal operand, an infinity, a NaN, a result that is exactly the smallest
 normal or that overflows) sends the whole vector through softfloat as before, before anything
-is written. smoke/fp-equal checks results and status flags both ways.
+is written. smoke/fp-equal compares results and status flags both ways. NEON in AArch32 state
+always computes with the standard FPSCR value, so what the guest's FPSCR changes for it is
+only which flags are already raised.
 
 --- a/include/exec/rvstats.h
 +++ b/include/exec/rvstats.h

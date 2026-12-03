@@ -1,18 +1,25 @@
-robot-emulator: more speed changes for QEMU 8.2.2 (arm-softmmu), on top of 0001. None changes what the
-guest can observe. docs/PERFORMANCE.md says what each is for and what it measured.
+robot-emulator: more speed changes for QEMU 8.2.2 (arm-softmmu), on top of 0001, for A-profile
+AArch32 guests. A guest that keeps to the architecture's rules observes none of them: switch 16
+counts on the rule that an address-space number is invalidated before it is used for other
+memory, which stock QEMU forgives (docs/DEVIATIONS.md, Emulator). docs/PERFORMANCE.md says what
+each is for and what it measured.
 
-1. The vexpress board asks for 4 KB guest pages (hw/arm/vexpress.c). Its processors are ARMv7
-   with a VMSA, which has no smaller page, but the page size was settled at QEMU's 1 KB minimum
-   before the processors existed: four TLB entries to a guest page, and no direct jump between
-   blocks that are not in the same 1 KB. RV_PAGE_1K=1 in the environment keeps 1 KB.
+SPDX-License-Identifier: GPL-2.0-or-later
+
+1. The vexpress board asks for 4 KB guest pages (hw/arm/vexpress.c). Its own processors
+   (Cortex-A9, Cortex-A15) are ARMv7 with a VMSA, which has no smaller page, but the page size
+   was settled at QEMU's 1 KB minimum before the processors existed: four TLB entries to a guest
+   page, and no direct jump between blocks that are not in the same 1 KB. RV_PAGE_1K=1 in the
+   environment keeps 1 KB.
 2. Five changes with a switch each (RV_FLAGS in the environment, default 31, all on; the monitor
    command "rv FLAGS [SPIN_US]" changes 1 to 8 while running):
     1  the big lock is tried for a while (50 us) before sleeping for it (system/cpus.c);
     2  helper_lookup_tb_ptr() takes its answer from one jump cache entry, which now also holds
        the block's flags and code address, without calling into the target or reading the block
        beyond its valid mark (accel/tcg/cpu-exec.c);
-    4  VFP add, subtract, multiply and divide take the host's result directly in exactly the
-       cases softfloat itself would (target/arm/vfp_helper.c); smoke/fp-equal checks it;
+    4  VFP add, subtract, multiply and divide take the host's result directly, in cases in
+       which softfloat itself would: not all of them (target/arm/vfp_helper.c); smoke/fp-equal
+       checks it;
     8  a CPSR write rebuilds the hflags only when a bit they depend on changed
        (target/arm/helper.c, target/arm/tcg/op_helper.c);
    16  the jump caches keep their contents: entries are tagged with the address space
