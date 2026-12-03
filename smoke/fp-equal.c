@@ -3,7 +3,8 @@
  * bit patterns), single and double precision, in eight states of the FPSCR; and of NEON
  * single-precision vector add, subtract, multiply, multiply-accumulate and multiply-subtract,
  * on two and on four lanes. Run under two ways of emulating the same instructions, the digests
- * must be equal. */
+ * must be equal. The pseudo-random part is n pairs (and n vectors) in the state with only
+ * inexact raised, and n / 8 in each of the other seven. */
 #include <arm_neon.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -99,7 +100,9 @@ static uint32_t vpick(void)
 
 /* The FPSCR is set once for a run of vectors and read after each: a write to it clears what
  * the vector operations have raised so far, and the short way is only taken once inexact is
- * raised again. */
+ * raised again. NEON arithmetic takes no rounding mode, flush-to-zero or default NaN from the
+ * FPSCR (in AArch32 state it computes with the standard value), so the eight states differ
+ * for it only in which flags are raised at the start. */
 static void vops(int count, uint32_t fpscr0)
 {
     uint32_t a[4], b[4], c[4], r[4];
@@ -152,7 +155,9 @@ int main(int argc, char **argv)
 {
     int n = argc > 1 ? atoi(argv[1]) : 200000;
     /* FPSCR states: nothing raised; inexact raised (the state code is in after its first
-     * rounding); the other rounding modes; flush-to-zero; default NaN. */
+     * rounding); the other rounding modes; flush-to-zero; default NaN; every flag raised.
+     * The scalar short way needs inexact raised, rounding to nearest and no flush-to-zero:
+     * the second and the last two. */
     static const uint32_t modes[] = { 0, 0x10, 0x10 | (1u << 22), 0x10 | (2u << 22), 0x10 | (3u << 22),
                                       0x10 | (1u << 24), 0x10 | (1u << 25), 0x9f };
     for (unsigned m = 0; m < sizeof modes / sizeof modes[0]; m++) {
@@ -168,8 +173,7 @@ int main(int argc, char **argv)
         vops(m == 1 ? n : n / 8, modes[m]);
         printf("vectors, fpscr %08x: %016llx\n", modes[m], (unsigned long long)(digest ^ before));
     }
-    /* Not part of the comparison: how long plain vector arithmetic takes, which shows whether
-     * the short way was taken. */
+    /* How long plain vector arithmetic takes: what the short way is for. */
     double start = seconds();
     set_fpscr(0);
     vplain(16 * n);

@@ -25,6 +25,7 @@ def check(name, ok, detail=''):
 
 def main():
     home = disk.vm_dir(PROFILE)
+    shutil.rmtree(home, ignore_errors=True)  # what a run that was cut short left
     home.mkdir(parents=True, exist_ok=True)
     try:
         check('a robot that never wrote settings starts from its first root partition',

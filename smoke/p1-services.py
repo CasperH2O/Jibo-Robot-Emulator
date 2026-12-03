@@ -9,41 +9,92 @@ Boots the virtual robot (it must be stopped, unless --running) and checks that
   no motion lockout;
 - the real expression service can index the robot, play an animation and set the light ring,
   with the emulated motors and LEDs following.
-It leaves the robot running, and writes its numbers to data/robots/<profile>/run/p1-services.json.
+It leaves the robot running, its light ring as it was, and writes its numbers to
+data/robots/<profile>/run/p1-services.json.
 Exit status 0 means every check passed.
 """
 import json
-import math
-import sys
 import threading
 import time
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from robotemu import image, services, emulator  # noqa: E402
+from common import (BOARD_OF, SWING, Bridge, Checks, arguments, as_animated, idle_percent, index_robot, robot,
+                    same_clock, settle, swing_animation, travelled)
+from robotemu import services
 
 BOOT_TIMEOUT = 1500  # seconds of our time; the robot's own clock may run several times slower
 EXPECTED = services.STARTED
-SWING = {'topSection_r': 0.6, 'middleSection_r': 0.4, 'bottomSection_r': 0.5}  # radians
-BOARD_OF = {'topSection_r': 'neck', 'middleSection_r': 'torso', 'bottomSection_r': 'pelvis'}
-checks = []
+checks = Checks()
+check = checks.check
 
 
-def check(name, ok, detail=''):
-    checks.append({'name': name, 'ok': bool(ok), 'detail': str(detail)})
-    print(f"{'PASS' if ok else 'FAIL'}  {name}{'  (' + str(detail) + ')' if detail != '' else ''}", flush=True)
-    return ok
+def rejected(ports):
+    """How many of the body service's frames the bridge's boards could not take, per serial port."""
+    return {name: (port['dropped'], port['unknown']) for name, port in ports.items()}
+
+
+def swing_once(expression, scale):
+    """Play the test animation and watch the emulated motors: (the service's reply, how far
+    each axis went)."""
+    samples, stop = [], threading.Event()
+
+    def sample():
+        while not stop.wait(0.2):
+            samples.append({name: board['turns'] for name, board in services.bridge_state()['boards'].items()})
+
+    watcher = threading.Thread(target=sample, daemon=True)
+    watcher.start()
+    try:
+        reply = expression.call('createAndPlayAnimation', {'data': swing_animation(), 'path': 'p1-smoke'}, 'p1-smoke')
+        expression.drain(6 * scale)
+    finally:
+        stop.set()
+        watcher.join()
+    return reply, travelled(samples)
+
+
+def move_and_light(machine, expression):
+    """The checks of the motion stack and the light ring."""
+    scale = machine.timescale
+    result = index_robot(expression, scale)
+    boards = services.bridge_state()['boards']
+    check('the expression service indexes the robot', result == 'SUCCEEDED'
+          and all(board['indexed'] for board in boards.values()), result)
+    settle(expression, scale)
+    axes = services.stream(8282, '/axis_state')
+    check('no motion lockout (upright, battery present)', axes['lockout'] == 0, axes['lockout'])
+
+    reply, travel = swing_once(expression, scale)
+    if not all(travel[dof] >= 1.6 * angle for dof, angle in SWING.items()):
+        # The robot was still busy with something else (right after start-up the expression
+        # service is slow to begin an animation, and the window is only twice its length): once more.
+        settle(expression, scale)
+        reply, travel = swing_once(expression, scale)
+    check('the expression service accepts and plays an animation', reply.get('playResult') == 'OK', reply.get('playResult'))
+    for dof, angle in SWING.items():
+        check(f'the {BOARD_OF[dof]} motor swings as animated', as_animated(travel, dof),
+              f'{travel[dof]:.2f} rad, animated {2 * angle:.2f}')
+
+    expression.call('setLEDColor', [0.2, 0.6, 1.0])
+    expression.drain(2 * scale)
+    led = services.bridge_state()['boards']['pelvis']['led']
+    check('the light ring takes the colour set through the expression service',
+          all(abs(a - b) < 0.05 for a, b in zip(led, [0.2, 0.6, 1.0])), [round(v, 2) for v in led])
 
 
 def main():
-    machine = emulator.Emulator(image.load_profile(sys.argv[1]))
-    running = '--running' in sys.argv  # check the robot as it is, without the boot-time numbers
+    parser = arguments(__doc__)
+    parser.add_argument('--running', action='store_true',
+                        help='check the robot as it is, without the boot-time numbers')
+    args, machine = robot(parser)
+    running = args.running
     if bool(machine.status()) != running:
         raise SystemExit('Stop the virtual robot first: this check measures a boot. '
                          '(Or pass --running to check a robot that is already up.)' if not running
                          else 'The virtual robot is not running.')
     started = time.monotonic()
-    if not running:
+    if running:
+        same_clock(machine, Bridge(machine))
+    else:
         machine.start()
     numbers = {'timescale': machine.timescale, 'measured_from_boot': not running}
     names = []
@@ -56,7 +107,7 @@ def main():
     check('every expected service is registered', EXPECTED <= set(names),
           f"after {numbers.get('all_services_s', '?')} s" if EXPECTED <= set(names)
           else 'missing: ' + ', '.join(sorted(EXPECTED - set(names))))
-    code, out = machine.execute('cut -d" " -f1 /proc/uptime')
+    _, out = machine.execute('cut -d" " -f1 /proc/uptime')
     numbers['all_services_robot_time_s'] = round(float(out or 0))
     print(f"info  the robot's own clock says {numbers['all_services_robot_time_s']} s since boot")
 
@@ -64,84 +115,34 @@ def main():
     boards = state['boards']
     check('all three motor boards are being polled and stream their state',
           all(board['streaming'] for board in boards.values()), list(boards))
-    check('no frame from the body service was rejected',
-          all(port == {'dropped': 0, 'unknown': 0} for port in state['ports'].values()), state['ports'])
+    # A bridge that was already running has counted since it started: only what it rejects
+    # from here on is this check's.
+    before = rejected(state['ports']) if running else {name: (0, 0) for name in state['ports']}
     power = services.stream(8282, '/power')
     check('the body service sees wall power and a charged battery',
           power['source'] == 'EXTERNAL' and power['battery']['capacity'] > 2, power)
 
+    led = boards['pelvis']['led']  # the light ring's colour now, to put back
     expression = services.Expression()
-    result = expression.call('indexRobot')
-    if result != 'SUCCEEDED':  # a busy robot can miss the ten seconds it allows itself
-        expression.drain(15 * machine.timescale)
-        result = expression.call('indexRobot')
-    boards = services.bridge_state()['boards']
-    check('the expression service indexes the robot', result == 'SUCCEEDED'
-          and all(board['indexed'] for board in boards.values()), result)
-    def settle():
-        """Wait until the robot has finished moving (after indexing it returns to its centre)."""
-        still = 0
-        for _ in range(240):
-            expression.drain(0.5)
-            moving = any(abs(board['velocity']) > 0.0005 for board in services.bridge_state()['boards'].values())
-            still = 0 if moving else still + 1
-            if still >= 2 * machine.timescale:
-                return
+    try:
+        move_and_light(machine, expression)
+    finally:
+        try:
+            expression.call('setLEDColor', led)
+        except (OSError, RuntimeError, TimeoutError, ValueError):
+            pass  # the service has gone: nothing to put back through
+        expression.close()
+    after = rejected(services.bridge_state()['ports'])
+    check('no frame from the body service was rejected', after == before,
+          {name: {'dropped': after[name][0] - before[name][0], 'unknown': after[name][1] - before[name][1]}
+           for name in after})
 
-    settle()
-    axes = services.stream(8282, '/axis_state')
-    check('no motion lockout (upright, battery present)', axes['lockout'] == 0, axes['lockout'])
-
-    # Play a three-second swing of all three axes and watch the emulated motors.
-    def swing_once():
-        samples, stop = [], threading.Event()
-
-        def sample():
-            while not stop.wait(0.2):
-                samples.append({name: board['turns'] for name, board in services.bridge_state()['boards'].items()})
-
-        watcher = threading.Thread(target=sample, daemon=True)
-        watcher.start()
-        swing = {name: [0, angle, -angle, 0] for name, angle in SWING.items()}
-        reply = expression.call('createAndPlayAnimation',
-                                {'data': services.animation(swing, 3.0), 'path': 'p1-smoke'}, 'p1-smoke')
-        expression.drain(6 * machine.timescale)
-        stop.set()
-        watcher.join()
-        return reply, {dof: (max(s[BOARD_OF[dof]] for s in samples) - min(s[BOARD_OF[dof]] for s in samples))
-                       * 2 * math.pi for dof in SWING}
-
-    reply, travelled = swing_once()
-    if any(travelled[dof] < 1.6 * angle for dof, angle in SWING.items()):
-        # The robot was still busy with something else (right after start-up the expression
-        # service is slow to begin an animation, and the window is only twice its length): once more.
-        settle()
-        reply, travelled = swing_once()
-    check('the expression service accepts and plays an animation', reply.get('playResult') == 'OK', reply.get('playResult'))
-    for dof, angle in SWING.items():
-        check(f'the {BOARD_OF[dof]} motor swings as animated', 1.6 * angle < travelled[dof] < 2.4 * angle,
-              f'{travelled[dof]:.2f} rad, animated {2 * angle:.2f}')
-
-    expression.call('setLEDColor', [0.2, 0.6, 1.0])
-    expression.drain(2 * machine.timescale)
-    led = services.bridge_state()['boards']['pelvis']['led']
-    check('the light ring takes the colour set through the expression service',
-          all(abs(a - b) < 0.05 for a, b in zip(led, [0.2, 0.6, 1.0])), [round(v, 2) for v in led])
-    expression.call('setLEDColor', [0, 0, 0])
-    expression.close()
-
-    code, out = machine.execute('head -1 /proc/stat; sleep 20; head -1 /proc/stat', timeout=60 * machine.timescale)
-    first, second = ([int(v) for v in line.split()[1:]] for line in out.strip().splitlines())
-    delta = [b - a for a, b in zip(first, second)]
-    numbers['robot_cpu_idle_percent'] = round(100 * delta[3] / max(sum(delta), 1))
+    numbers['robot_cpu_idle_percent'] = idle_percent(machine)
     print(f"info  the robot's processors are {numbers['robot_cpu_idle_percent']}% idle at rest")
 
-    result = {'profile': machine.profile['name'], 'numbers': numbers, 'checks': checks,
-              'registered': names, 'passed': all(c['ok'] for c in checks)}
-    (machine.run / 'p1-services.json').write_text(json.dumps(result, indent=2) + '\n')
     print('numbers', json.dumps(numbers))
-    print('GO' if result['passed'] else 'NO-GO')
-    raise SystemExit(0 if result['passed'] else 1)
+    checks.finish(machine.run / 'p1-services.json', profile=machine.profile['name'], numbers=numbers,
+                  registered=names)
 
 
 if __name__ == '__main__':

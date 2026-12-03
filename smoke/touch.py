@@ -3,24 +3,23 @@
 
     smoke/touch.py <profile>
 
-Checks a virtual robot that is running in a developer mode with its start-up over. It compares
-the robot's input devices with those a robot has, touches the screen at five points and reads
-from the robot's own X server where its pointer went down, drags a finger across and reads how
-the panel reported it and what the X server made of it, rests a finger, and last touches a
-skill's page and asks the page where it was clicked.
+Checks a virtual robot that is running in a developer mode with its start-up over, and whose
+bridge forwards WebGL (the last part asks the skill's page through it). It compares the robot's
+input devices with those a robot has, touches the screen at five points and reads from the
+robot's own X server where its pointer went down, drags a finger across and reads how the panel
+reported it and what the X server made of it, rests a finger, and last touches a skill's page
+and asks the page where it was clicked. The skill, the recordings and the finger are gone from
+the robot afterwards, also when the check fails or is interrupted.
 
 Exit status 0 means every check passed.
 """
 import json
 import re
 import statistics
-import sys
 import time
-import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from robotemu import image, emulator  # noqa: E402
+from common import EXECUTE_ERRORS, Bridge, Checks, arguments, robot, same_clock, take_off
 
 SKILL = Path(__file__).resolve().parent / 'hello-skill'
 # A robot's input devices as /proc/bus/input/devices lists them: name, product, version,
@@ -33,26 +32,14 @@ DEVICES = [
 PANEL = (720, 1280)  # the panel's own coordinates run to one less than these
 POINTS = [(640, 360), (40, 40), (1240, 40), (1240, 680), (40, 680)]
 X = 'export DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority; '
-checks = []
-
-
-def check(name, ok, detail=''):
-    checks.append(bool(ok))
-    print(f"{'PASS' if ok else 'FAIL'}  {name}{'  (' + str(detail) + ')' if detail != '' else ''}", flush=True)
-    return ok
-
-
-def bridge(path, data=None, timeout=20):
-    request = urllib.request.Request(f'http://127.0.0.1:{emulator.BRIDGE_PORT}{path}', data=data,
-                                     method='POST' if data is not None else 'GET')
-    with urllib.request.urlopen(request, timeout=timeout) as reply:
-        return json.load(reply)
-
-
-def page(expression):
-    """The value of JavaScript evaluated in the skill's page in the robot."""
-    reply = bridge('/gl/eval', expression.encode())
-    return reply.get('result', {}).get('result', {}).get('value')
+# The two recorders in the robot, each with its own process number kept, so that only they are
+# stopped afterwards.
+RECORD = ('rm -f /dev/shm/touch-*; ' + X +
+          '(evtest /dev/input/event1 > /dev/shm/touch-panel.txt 2>&1 & echo $! > /dev/shm/touch-panel.pid); '
+          '(xinput test-xi2 --root > /dev/shm/touch-x.txt 2>&1 & echo $! > /dev/shm/touch-x.pid); sleep 1')
+STOP = 'kill $(cat /dev/shm/touch-*.pid 2>/dev/null) 2>/dev/null; sleep 0.2'
+checks = Checks()
+check = checks.check
 
 
 def devices(listing):
@@ -93,37 +80,26 @@ def pointer_events(text):
     return events
 
 
-def main():
-    machine = emulator.Emulator(image.load_profile(sys.argv[1]))
+def panel_and_pointer(machine, bridge, run):
+    """The checks of the panel's reports and of what the X server makes of them."""
     scale = machine.timescale
-    if not machine.status() or not machine.started(30):
-        raise SystemExit('The virtual robot must be running, with its start-up over.')
-
-    def run(command, timeout=60):
-        return machine.execute(command, timeout=timeout * scale)[1]
 
     def watched(actions, seconds):
         """Carry out `actions` while the robot records its panel's reports and its X server's
         pointer events; returns both."""
-        run('killall evtest xinput 2>/dev/null; rm -f /dev/shm/touch-*.txt; ' + X +
-            '(evtest /dev/input/event1 > /dev/shm/touch-panel.txt 2>&1 &); '
-            '(xinput test-xi2 --root > /dev/shm/touch-x.txt 2>&1 &); sleep 1')
-        actions()
-        time.sleep(seconds * scale)
-        run('killall evtest xinput; sleep 0.2')
+        run(RECORD)
+        try:
+            actions()
+            time.sleep(seconds * scale)
+        finally:
+            run(STOP)
         return panel_reports(run('cat /dev/shm/touch-panel.txt')), pointer_events(run('cat /dev/shm/touch-x.txt'))
-
-    def touch(x, y):
-        bridge(f'/touch?x={x}&y={y}', b'')
-
-    def release():
-        bridge('/release', b'')
 
     found = devices(run('cat /proc/bus/input/devices'))
     check('the robot has a robot\'s three input devices, with their identifiers, keys and axes',
           found == DEVICES, [device for device in found if device not in DEVICES] or '')
     ranges = dict(re.findall(r'\((ABS_MT_POSITION_[XY])\)\s+Value\s+-?\d+\s+Min\s+0\s+Max\s+(\d+)',
-                             run('(evtest /dev/input/event1 2>&1 & sleep 1; killall evtest) | head -60')))
+                             run('(evtest /dev/input/event1 2>&1 & sleep 1; kill $!) | head -60')))
     check('the panel reports positions in a portrait panel\'s own coordinates',
           ranges == {'ABS_MT_POSITION_X': str(PANEL[0] - 1), 'ABS_MT_POSITION_Y': str(PANEL[1] - 1)}, ranges)
     drivers = run('grep "Using input driver" /var/log/Xorg.0.log')
@@ -132,9 +108,9 @@ def main():
     # Five taps: where does the X server's pointer go down?
     def taps():
         for x, y in POINTS:
-            touch(x, y)
+            bridge.touch(x, y)
             time.sleep(0.15 * scale)
-            release()
+            bridge.release()
             time.sleep(0.4 * scale)
 
     reports, pointer = watched(taps, 1)
@@ -159,9 +135,9 @@ def main():
 
     def drag():
         for step in range(count + 1):
-            touch(start[0] + (end[0] - start[0]) * step // count, start[1] + (end[1] - start[1]) * step // count)
+            bridge.touch(start[0] + (end[0] - start[0]) * step // count, start[1] + (end[1] - start[1]) * step // count)
             time.sleep(0.05 * scale)
-        release()
+        bridge.release()
 
     reports, pointer = watched(drag, 1.5)
     gaps = [later - earlier for (earlier, _), (later, _) in zip(reports[1:-1], reports[2:-1])]
@@ -172,7 +148,8 @@ def main():
     steps = [max(abs(bx - ax), abs(by - ay)) for (ax, ay), (bx, by) in zip(moves, moves[1:])]
     lifted = next(((x, y) for kind, x, y in pointer if kind == 'ButtonRelease'), None)
     check('the pointer follows it in small steps, from where it went down',
-          len(moves) > 30 and max(steps) < 40 and abs(moves[0][0] - start[0]) <= 1.5,
+          len(moves) > 30 and max(steps) < 40
+          and abs(moves[0][0] - start[0]) <= 1.5 and abs(moves[0][1] - start[1]) <= 1.5,
           f'{len(moves)} moves, largest step {max(steps, default=0):.0f}')
     # The robot's touch library smooths over the last few reports, so the pointer trails a
     # finger that is lifted while it moves, by about one report's way.
@@ -182,44 +159,75 @@ def main():
 
     # A finger that rests: one report when it comes down, nothing until it is lifted.
     def rest():
-        touch(500, 300)
+        bridge.touch(500, 300)
         time.sleep(1.5 * scale)
-        release()
+        bridge.release()
 
-    reports, pointer = watched(rest, 1)
+    reports, _ = watched(rest, 1)
     check('a resting finger is reported once, and once more when it is lifted', len(reports) == 2, len(reports))
 
-    # Last, what a skill sees: the page of the smallest skill, asked where it was clicked.
-    name = machine.install(SKILL)
-    machine.launch(name)
+
+def skill_page(machine, bridge):
+    """What a skill sees: the page of the smallest skill, asked where it was clicked."""
+    scale = machine.timescale
+    name = json.loads((SKILL / 'package.json').read_text())['name']
     try:
+        machine.install(SKILL)
+        machine.launch(name)
         listening = None
         deadline = time.monotonic() + 120 * scale
         while time.monotonic() < deadline and listening != 'ok':
             time.sleep(3)
             try:
-                listening = page("window.clicks = window.clicks || []; if (!window.listening) {"
-                                 " window.listening = true; for (const kind of ['mousedown', 'mouseup'])"
-                                 " addEventListener(kind, event => clicks.push([kind, event.clientX, event.clientY])); }"
-                                 " document.title.includes('hello') ? 'ok' : document.title")
+                listening = bridge.page(
+                    "window.clicks = window.clicks || []; if (!window.listening) {"
+                    " window.listening = true; for (const kind of ['mousedown', 'mouseup'])"
+                    " addEventListener(kind, event => clicks.push([kind, event.clientX, event.clientY])); }"
+                    " document.title.includes('hello') ? 'ok' : document.title")
             except OSError:
                 listening = None
         if check('the skill\'s page is on the screen', listening == 'ok', listening):
-            touch(900, 250)
+            bridge.touch(900, 250)
             time.sleep(0.2 * scale)
-            release()
+            bridge.release()
             time.sleep(1 * scale)
-            clicks = json.loads(page('JSON.stringify(clicks)') or '[]')
+            clicks = json.loads(bridge.page('JSON.stringify(clicks)') or '[]')
             check('the page is clicked where the finger touched',
                   [kind for kind, _, _ in clicks] == ['mousedown', 'mouseup']
                   and all(abs(x - 900) <= 2 and abs(y - 250) <= 2 for _, x, y in clicks), clicks)
     finally:
-        machine.terminate(name)
-        time.sleep(3 * scale)
-        machine.uninstall(name)
+        take_off(machine, name)
 
-    print('GO' if all(checks) else 'NO-GO')
-    raise SystemExit(0 if all(checks) else 1)
+
+def tidy(machine, bridge):
+    """Lift the finger, stop the recorders and remove what they wrote."""
+    try:
+        bridge.release()
+        machine.execute(STOP + '; rm -f /dev/shm/touch-*', timeout=60)
+    except EXECUTE_ERRORS:
+        pass  # the robot is not there to be tidied
+
+
+def main():
+    _, machine = robot(arguments(__doc__))
+    scale = machine.timescale
+    if not machine.status() or not machine.started(30):
+        raise SystemExit('The virtual robot must be running, with its start-up over.')
+    bridge = Bridge(machine)
+    same_clock(machine, bridge)
+    if not bridge.state().get('gl'):
+        raise SystemExit('This robot was started without WebGL forwarding, which this check asks the '
+                         "skill's page through.")
+
+    def run(command, timeout=60):
+        return machine.execute(command, timeout=timeout * scale)[1]
+
+    try:
+        panel_and_pointer(machine, bridge, run)
+        skill_page(machine, bridge)
+    finally:
+        tidy(machine, bridge)
+    checks.finish()
 
 
 if __name__ == '__main__':

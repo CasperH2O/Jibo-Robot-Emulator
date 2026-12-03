@@ -6,72 +6,74 @@
 Checks a virtual robot that is running in a developer mode with its start-up over. It installs
 the smallest possible skill (smoke/hello-skill: one page that paints the screen), and checks that
 the robot's own system manager lists it, starts it in the robot's skill runtime, that its page
-reaches the screen, that it ends when told to, and that it is gone after its removal.
+reaches the screen, that it ends when told to, and that it is gone after its removal. The skill
+is taken off the robot again also when the check fails or is interrupted.
 
 Exit status 0 means every check passed.
 """
 import json
-import sys
 import time
-import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from robotemu import image, emulator  # noqa: E402
+from common import Bridge, Checks, arguments, robot, same_clock, take_off, wait_for
 
 SKILL = Path(__file__).resolve().parent / 'hello-skill'
 COLOUR = [0, 128, 255]  # what hello-skill/index.html paints
-checks = []
+checks = Checks()
+check = checks.check
 
 
-def check(name, ok, detail=''):
-    checks.append(bool(ok))
-    print(f"{'PASS' if ok else 'FAIL'}  {name}{'  (' + str(detail) + ')' if detail != '' else ''}", flush=True)
-    return ok
+def install_and_remove(machine, bridge, package):
+    """The checks, from the installation to the removal; returns whether the skill was removed."""
+    scale, name = machine.timescale, package['name']
 
-
-def pixel():
-    with urllib.request.urlopen(f'http://127.0.0.1:{emulator.BRIDGE_PORT}/screen/pixel?x=100&y=100', timeout=5) as reply:
-        return json.load(reply)['rgb']
-
-
-def until(condition, seconds):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if condition():
-            return round(seconds - (end - time.monotonic()))
-        time.sleep(2)
-    return None
-
-
-def main():
-    machine = emulator.Emulator(image.load_profile(sys.argv[1]))
-    scale = machine.timescale
-    if not machine.status() or not machine.started(30):
-        raise SystemExit('The virtual robot must be running, with its start-up over.')
-    if any(skill['running'] for skill in machine.skills()):
-        raise SystemExit('A skill is running on the robot: this check needs a developer mode with none.')
+    def pixel():
+        return bridge.json('/screen/pixel?x=100&y=100', timeout=5)['rgb']
 
     def listed():
         return {skill['name']: skill for skill in machine.skills()}
 
-    name = machine.install(SKILL)
+    machine.install(SKILL)
     mine = listed().get(name, {})
     check('the system manager lists the installed skill, with its version',
-          mine.get('version') == json.loads((SKILL / 'package.json').read_text())['version'], mine.get('path'))
+          mine.get('version') == package['version'], mine.get('path'))
     machine.launch(name)
-    after = until(lambda: pixel() == COLOUR, 120 * scale)
-    check("started by name, the skill's page is on the robot's screen", after is not None,
-          f'after {after} s' if after is not None else pixel())
+    began = time.monotonic()
+    shown = wait_for(lambda: pixel() == COLOUR, 120 * scale)
+    check("started by name, the skill's page is on the robot's screen", shown,
+          f'after {round(time.monotonic() - began)} s' if shown else pixel())
     check('the system manager says it is running', listed()[name]['running'])
     machine.terminate(name)
-    after = until(lambda: not listed()[name]['running'] and pixel() != COLOUR, 60 * scale)
-    check('told to end, it ends and leaves the screen', after is not None)
+    check('told to end, it ends and leaves the screen',
+          wait_for(lambda: not listed()[name]['running'] and pixel() != COLOUR, 60 * scale))
     machine.uninstall(name)
-    after = until(lambda: name not in listed(), 90 * scale)
-    check('taken off the robot, the system manager no longer lists it', after is not None)
-    print('GO' if all(checks) else 'NO-GO')
-    raise SystemExit(0 if all(checks) else 1)
+    check('taken off the robot, the system manager no longer lists it',
+          wait_for(lambda: name not in listed(), 90 * scale))
+    return True
+
+
+def main():
+    _, machine = robot(arguments(__doc__))
+    if not machine.status() or not machine.started(30):
+        raise SystemExit('The virtual robot must be running, with its start-up over.')
+    bridge = Bridge(machine)
+    same_clock(machine, bridge)
+    package = json.loads((SKILL / 'package.json').read_text())
+    running = [skill['name'] for skill in machine.skills() if skill['running']]
+    if package['name'] in running:
+        raise SystemExit(f"This check's own skill, {package['name']}, is still running from an earlier run: "
+                         f"scripts/emu {machine.profile['file']} terminate {package['name']}, then uninstall it.")
+    if running:
+        raise SystemExit(f"A skill is running on the robot ({', '.join(running)}): this check needs a "
+                         'developer mode with none.')
+
+    removed = False
+    try:
+        removed = install_and_remove(machine, bridge, package)
+    finally:
+        if not removed:
+            take_off(machine, package['name'])
+    checks.finish()
 
 
 if __name__ == '__main__':

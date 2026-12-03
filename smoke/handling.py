@@ -9,36 +9,26 @@ the whole robot, tips it, lets it fall, touches each pad on its head, takes it o
 with a half-full battery and takes the battery out, and reads what the robot's body service
 reports each time: the turning rate and the "up" direction of its inertial sensor, its motion
 lockout, its touch pads and its power source. It leaves the robot upright, on its charger, with
-a full battery.
+a full battery and no pad touched, also when it fails or is interrupted.
 
 Exit status 0 means every check passed. The numbers go to data/robots/<profile>/run/handling.json.
 """
 import json
 import math
-import sys
 import threading
 import time
-import urllib.request
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from robotemu import image, services, emulator  # noqa: E402
-from robotemu.ws import WebSocket  # noqa: E402
+from common import Bridge, Checks, arguments, index_robot, robot, same_clock, wait_for
+from robotemu import services, emulator
+from robotemu.ws import WebSocket
 
 NOT_UPRIGHT, FALLING, NO_BATTERY = 2, 4, 1  # the body service's lockout bits, as seen in each case
-checks = []
+checks = Checks()
+check = checks.check
 
 
-def check(name, ok, detail=''):
-    checks.append({'name': name, 'ok': bool(ok), 'detail': str(detail)})
-    print(f"{'PASS' if ok else 'FAIL'}  {name}{'  (' + str(detail) + ')' if detail != '' else ''}", flush=True)
-    return ok
-
-
-def post(path):
-    request = urllib.request.Request(f'http://{services.HOST}:{emulator.BRIDGE_PORT}{path}', method='POST')
-    with urllib.request.urlopen(request, timeout=5) as reply:
-        return json.load(reply)
+class NoReports(Exception):
+    """The body service sent nothing on one of its streams for as long as it was watched."""
 
 
 def watch(seconds):
@@ -57,17 +47,9 @@ def watch(seconds):
         reader.start()
     for reader in readers:
         reader.join(seconds + 40)
+    if not inertial or not axes:
+        raise NoReports('no inertial reports' if not inertial else 'no axis reports')
     return inertial, axes
-
-
-def until(condition, seconds, every=1.0):
-    """Ask until the answer satisfies `condition`; returns the last answer."""
-    end = time.monotonic() + seconds
-    while True:
-        answer = condition()
-        if answer[0] or time.monotonic() > end:
-            return answer
-        time.sleep(every)
 
 
 def median(values):
@@ -78,25 +60,17 @@ def rounded(vector):
     return [round(value, 2) for value in vector]
 
 
-def main():
-    machine = emulator.Emulator(image.load_profile(sys.argv[1]))
-    scale = machine.timescale
-    if not machine.status() or not services.STARTED <= set(services.registry() or []):
-        raise SystemExit('The virtual robot must be running with every service started.')
-    numbers = {'timescale': scale}
-
-    # The body service says which way is up only for a robot that knows where its axes are.
-    expression = services.Expression()
-    if not all(board['indexed'] for board in services.bridge_state()['boards'].values()):
-        result = expression.call('indexRobot')
-        if result != 'SUCCEEDED':
-            expression.drain(15 * scale)
-            result = expression.call('indexRobot')
-        check('the expression service indexes the robot', result == 'SUCCEEDED', result)
+def as_it_should_be(post):
+    """Upright and still, on its charger with a full battery, no pad on its head touched."""
     post('/tilt?roll=0&pitch=0&yaw=0&seconds=0')
     post('/battery?docked=1&level=1&present=1')
-    expression.drain(8 * scale)
+    for pad in range(6):
+        post(f'/pad?index={pad}&down=0')
 
+
+def handle(machine, post, expression, numbers):
+    """Everything that is done to the robot, and what its body service made of it."""
+    scale = machine.timescale
     inertial, axes = watch(2 * scale)
     up = inertial[-1]['up']
     check('standing still, the sensor says up is up and nothing is locked out',
@@ -165,46 +139,84 @@ def main():
           all(state == [index == pad for index in range(6)] for pad, state in enumerate(seen)),
           [''.join('x' if touched else '.' for touched in state) for state in seen])
 
-    # Off the charger with a half-full battery, and back on.
-    post('/battery?docked=0&level=0.5')
+    power_and_battery(scale, post, numbers)
+
+
+def power_and_battery(scale, post, numbers):
+    """Off the charger with a half-full battery, back on, and without a battery."""
+    last = {}  # the latest answer of the body service, for the line that reports it
+
+    def share(power):
+        return power['battery']['capacity'] / power['battery']['max_capacity']
 
     def on_battery():
-        power = services.stream(8282, '/power', messages=1)
-        share = power['battery']['capacity'] / power['battery']['max_capacity']
+        last['power'] = power = services.stream(8282, '/power', messages=1)
         level = services.bridge_state()['boards']['pelvis']['battery']['level']  # it runs down meanwhile
-        return power['source'] == 'BATTERY' and abs(share - level) < 0.04, power
+        # About half by the robot's own count, and what the emulated battery holds by now.
+        return power['source'] == 'BATTERY' and abs(share(power) - level) < 0.04 and 0.4 <= share(power) <= 0.55
 
-    ok, power = until(on_battery, 90 * scale, 3)
-    numbers['half_full_reported'] = round(power['battery']['capacity'] / power['battery']['max_capacity'], 3)
+    post('/battery?docked=0&level=0.5')
+    ok = wait_for(on_battery, 90 * scale, 3)
+    power = last['power']
+    numbers['half_full_reported'] = round(share(power), 3)
     check('off its charger with a half-full battery, the body service reports battery power and about half',
           ok, f"{power['source']}, {power['vsys']:.2f} V, {numbers['half_full_reported']:.0%}")
     post('/battery?docked=1')
 
     def charging():
-        power = services.stream(8282, '/power', messages=1)
-        return power['source'] == 'EXTERNAL' and power['battery']['charge_rate'] >= 0.1, power
+        last['power'] = power = services.stream(8282, '/power', messages=1)
+        return power['source'] == 'EXTERNAL' and power['battery']['charge_rate'] >= 0.1
 
-    ok, power = until(charging, 20 * scale, 2)
+    ok = wait_for(charging, 20 * scale, 2)
+    power = last['power']
     check('back on its charger, it reports external power and a charging current',
           ok, f"{power['source']}, {power['battery']['charge_rate']:.2f} A")
 
+    def lockout(wanted):
+        last['lockout'] = services.stream(8282, '/axis_state', messages=1)['lockout']
+        return wanted(last['lockout'])
+
     # Without a battery the robot may not move.
     post('/battery?present=0')
-    ok, lockout = until(lambda: (lambda value: (value & NO_BATTERY, value))(
-        services.stream(8282, '/axis_state', messages=1)['lockout']), 10 * scale)
-    check('with the battery taken out, the body service locks motion out', ok, lockout)
+    ok = wait_for(lambda: lockout(lambda value: value & NO_BATTERY), 10 * scale, 1)
+    check('with the battery taken out, the body service locks motion out', ok, last['lockout'])
     post('/battery?present=1&level=1')
-    ok, lockout = until(lambda: (lambda value: (value == 0, value))(
-        services.stream(8282, '/axis_state', messages=1)['lockout']), 10 * scale)
-    check('with the battery back, the lockout ends', ok, lockout)
-    expression.close()
+    ok = wait_for(lambda: lockout(lambda value: value == 0), 10 * scale, 1)
+    check('with the battery back, the lockout ends', ok, last['lockout'])
 
-    result = {'profile': machine.profile['name'], 'numbers': numbers, 'checks': checks,
-              'passed': all(c['ok'] for c in checks)}
-    (machine.run / 'handling.json').write_text(json.dumps(result, indent=2) + '\n')
+
+def main():
+    _, machine = robot(arguments(__doc__))
+    scale = machine.timescale
+    if not machine.status() or not services.STARTED <= set(services.registry() or []):
+        raise SystemExit('The virtual robot must be running with every service started.')
+    bridge = Bridge(machine)
+    same_clock(machine, bridge)
+    numbers = {'timescale': scale}
+
+    def post(path):
+        return bridge.json(path, b'', timeout=5)
+
+    expression = services.Expression()
+    try:
+        # The body service says which way is up only for a robot that knows where its axes are.
+        if not all(board['indexed'] for board in services.bridge_state()['boards'].values()):
+            result = index_robot(expression, scale)
+            check('the expression service indexes the robot', result == 'SUCCEEDED', result)
+        as_it_should_be(post)
+        expression.drain(8 * scale)
+        handle(machine, post, expression, numbers)
+    except NoReports as error:
+        check('the body service keeps reporting while the robot is handled', False, error)
+    finally:
+        try:
+            as_it_should_be(post)
+        except OSError as error:
+            print(f'info  the robot could not be put back upright, on its charger and untouched: {error}', flush=True)
+        expression.close()
+
     print('numbers', json.dumps(numbers))
-    print('GO' if result['passed'] else 'NO-GO')
-    raise SystemExit(0 if result['passed'] else 1)
+    checks.finish(machine.run / 'handling.json', profile=machine.profile['name'], numbers=numbers)
 
 
 if __name__ == '__main__':

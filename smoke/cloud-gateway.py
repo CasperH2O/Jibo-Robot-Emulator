@@ -10,7 +10,7 @@ and a client that behaves as the robot does. Checks that
 - a request for a mapped name reaches the server the profile gives for it, unchanged;
 - a request signed an hour ago arrives signed for now, with a signature that is valid for the
   robot's key; a request signed with another key goes on as it came;
-- a name the profile does not map is refused;
+- a name the profile does not map is refused, and logged once however often it is asked for;
 - a server that neither accepts nor refuses a connection gets the gateway's time-out, and the
   robot its answer (skipped, and said so, on a host where such a server cannot be made);
 - the robot's hosts file and keys are produced as the profile says.
@@ -29,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bridge import cloud as gateway_module  # noqa: E402
+from bridge import log as log_module  # noqa: E402
 from robotemu import cloud, disk  # noqa: E402
 
 PROFILE = {'name': 'smoke-cloud-gateway',
@@ -134,7 +135,7 @@ async def main():
             reader, writer = await asyncio.open_connection('127.0.0.1', gateway_port, ssl=robot, server_hostname=name)
             writer.write(data)
             await writer.drain()
-            reply = await reader.read()
+            reply = await asyncio.wait_for(reader.read(), 30)  # a gateway that never answers fails the check
             writer.close()
             return reply
 
@@ -163,6 +164,17 @@ async def main():
         before = len(received)
         reply = await send(b'GET / HTTP/1.1\r\nHost: elsewhere.example.test\r\n\r\n')
         check('a name the profile does not map is refused', reply.startswith(b'HTTP/1.1 502') and len(received) == before)
+        logged = []
+        said, log_module.log = log_module.log, logged.append
+        try:
+            for _ in range(3):
+                await send(b'GET / HTTP/1.1\r\nHost: elsewhere.example.test\r\n\r\n')
+            gateway.failing.period = 0
+            await send(b'GET / HTTP/1.1\r\nHost: elsewhere.example.test\r\n\r\n')
+        finally:
+            log_module.log = said
+        check('asked for again and again, it is logged once per period, with how often it came',
+              len(logged) == 1 and '4 times' in logged[0], logged)
 
         if deaf:
             began = time.monotonic()
