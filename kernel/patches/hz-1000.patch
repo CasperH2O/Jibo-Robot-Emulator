@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-2.0
+
 The robot's kernel ticks 1000 times a second. Upstream 3.10 fixes the rate at 100 on this
 machine, which is too coarse for the 10 ms audio periods the robot's software uses on the
 loopback sound cards.

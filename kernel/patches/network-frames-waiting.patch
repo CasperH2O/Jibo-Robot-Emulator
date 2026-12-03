@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-2.0
+
 QEMU's model of the wired network chip raises "frames are waiting" only at the moment a frame
 arrives. The driver acknowledges that signal when it finds the chip empty, and counts on being
 told again about frames that came in between its look and its acknowledgement. Under QEMU it is

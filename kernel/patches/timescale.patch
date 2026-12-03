@@ -1,8 +1,12 @@
+SPDX-License-Identifier: GPL-2.0
+
 Emulated processors are several times slower than the robot's, and the robot's software has
 work that must keep up with real time (audio above all). "vhw.timescale=N" on the kernel
 command line makes the guest's time pass N times slower than the host's: every counter and
 timer is declared N times faster than it is. The robot then runs in slow motion, but with the
-processor time per second that its software expects.
+processor time per second that its software expects. N is 1, 2, 4, 8 or 16: the scheduler's
+clock counts whole nanoseconds per tick of the machine's counter, sixteen of them at N = 1, and
+no other N divides them. Any other value is refused with a message and time is not scaled.
 
 --- a/arch/arm/common/timer-sp.c
 +++ b/arch/arm/common/timer-sp.c
@@ -70,14 +74,18 @@ processor time per second that its software expects.
  
 --- a/kernel/time/clocksource.c
 +++ b/kernel/time/clocksource.c
-@@ -656,9 +656,28 @@
-  * This *SHOULD NOT* be called directly! Please use the
-  * clocksource_updatefreq_hz() or clocksource_updatefreq_khz helper functions.
-  */
+@@ -645,6 +645,30 @@
+ 	list_add(&cs->list, entry);
+ }
+ 
 +/*
 + * robot-emulator: "vhw.timescale=N" makes time pass N times slower for the guest than for the
 + * host, by declaring every counter and timer N times faster than it is. Software that
 + * must keep up with real time then gets N times the processor time per second.
++ *
++ * N is 1, 2, 4, 8 or 16. The scheduler's clock is a whole number of nanoseconds per tick
++ * of the machine's counter (arch/arm/kernel/arch_timer.c): 16 on this machine, which only
++ * these divide.
 + */
 +unsigned int vhw_timescale = 1;
 +
@@ -85,12 +93,19 @@ processor time per second that its software expects.
 +{
 +	unsigned int scale;
 +
-+	if (kstrtouint(value, 0, &scale) == 0 && scale >= 1 && scale <= 64)
++	if (kstrtouint(value, 0, &scale) == 0 && scale >= 1 && scale <= 16 &&
++	    !(scale & (scale - 1)))
 +		vhw_timescale = scale;
++	else
++		pr_warn("vhw.timescale=%s is not 1, 2, 4, 8 or 16: time is not scaled\n", value);
 +	return 0;
 +}
 +early_param("vhw.timescale", vhw_timescale_setup);
 +
+ /**
+  * __clocksource_updatefreq_scale - Used update clocksource with new freq
+  * @cs:		clocksource to be registered
+@@ -659,6 +683,8 @@
  void __clocksource_updatefreq_scale(struct clocksource *cs, u32 scale, u32 freq)
  {
  	u64 sec;

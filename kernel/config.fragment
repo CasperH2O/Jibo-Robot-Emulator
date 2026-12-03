@@ -1,6 +1,8 @@
-# Changes applied on top of the kernel's own vexpress_defconfig, one "enable|disable|set NAME
-# [value]" per line. Kept close to the robot kernel's generic (non-board) options, which can be
-# read from the configuration embedded in a robot image's kernel.
+# SPDX-License-Identifier: MIT
+# Changes applied on top of the kernel's own vexpress_defconfig, one per line: "enable NAME",
+# "disable NAME", "set-val NAME number" or "set-str NAME [text]". Kept close to the robot
+# kernel's generic (non-board) options, which can be read from the configuration embedded in a
+# robot image's kernel.
 
 # Identity: report exactly the robot's release string.
 set-str LOCALVERSION

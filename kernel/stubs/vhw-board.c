@@ -41,6 +41,7 @@ static struct vhw_zone {
 	const char *type;
 	unsigned long millicelsius;
 	enum thermal_device_mode mode;
+	struct thermal_zone_device *device;
 } vhw_zones[] = {
 	{ "com-thermal", 32250 }, { "cpu-thermal", 32500 }, { "CPU-therm", 36500 },
 	{ "GPU-therm", 34000 }, { "MEM-therm", 32500 }, { "PLL-therm", 37000 },
@@ -136,6 +137,8 @@ static const struct {
 	{ "iio_hwmon", vhw_iio_hwmon, ARRAY_SIZE(vhw_iio_hwmon) },
 };
 
+static struct device *vhw_hwmon_devices[ARRAY_SIZE(vhw_hwmons)];
+
 static int vhw_hwmon_register(struct device *parent)
 {
 	unsigned int i, j;
@@ -146,6 +149,7 @@ static int vhw_hwmon_register(struct device *parent)
 
 		if (IS_ERR(hwmon))
 			return PTR_ERR(hwmon);
+		vhw_hwmon_devices[i] = hwmon;
 		dev_set_drvdata(hwmon, (void *)vhw_hwmons[i].name);
 		error = device_create_file(hwmon, &vhw_hwmon_name);
 		for (j = 0; !error && j < vhw_hwmons[i].count; j++)
@@ -166,6 +170,8 @@ static int vhw_backlight_update(struct backlight_device *backlight)
 static const struct backlight_ops vhw_backlight_ops = {
 	.update_status = vhw_backlight_update,
 };
+
+static struct backlight_device *vhw_backlight;
 
 /* ---- GPIO ----------------------------------------------------------------------------- */
 
@@ -231,6 +237,7 @@ static int vhw_gpio_direction_output(struct gpio_chip *chip, unsigned int offset
 	return 0;
 }
 
+static bool vhw_gpio_added;
 static struct gpio_chip vhw_gpio = {
 	.label = "tegra-gpio",
 	.owner = THIS_MODULE,
@@ -267,9 +274,9 @@ static void vhw_imu_reset(void)
 	vhw_imu_reg[IMU_WHO_AM_I] = IMU_ID;
 }
 
-static s16 vhw_imu_clamp(long value)
+static s16 vhw_imu_clamp(s64 value)
 {
-	return clamp_t(long, value, -32768, 32767);
+	return clamp_t(s64, value, -32768, 32767);
 }
 
 static u8 vhw_imu_read(unsigned int reg)
@@ -287,13 +294,14 @@ static u8 vhw_imu_read(unsigned int reg)
 	offset = reg - IMU_ACCEL_XOUT_H;
 	if (reg < IMU_TEMP_OUT_H)
 		/* full scale is 2, 4, 8 or 16 g */
-		word = vhw_imu_clamp((long)vhw_imu_accel[offset / 2] * (16384 >> accel_range) / 1000);
+		word = vhw_imu_clamp(div_s64((s64)vhw_imu_accel[offset / 2] * (16384 >> accel_range),
+					     1000));
 	else if (reg < IMU_GYRO_XOUT_H)
 		word = 1634;	/* 30 degrees Celsius: (30 - 25) * 326.8 */
 	else
 		/* full scale is 250, 500, 1000 or 2000 degrees per second */
-		word = vhw_imu_clamp((long)div_s64((s64)vhw_imu_gyro[(reg - IMU_GYRO_XOUT_H) / 2] * 32768,
-						   250000L << gyro_range));
+		word = vhw_imu_clamp(div_s64((s64)vhw_imu_gyro[(reg - IMU_GYRO_XOUT_H) / 2] * 32768,
+					     250000L << gyro_range));
 	return (offset & 1) ? word & 0xff : (word >> 8) & 0xff;
 }
 
@@ -398,6 +406,8 @@ static struct spi_board_info vhw_imu_info = {
 	.mode = SPI_MODE_3,
 };
 
+static struct spi_master *vhw_spi_master;
+
 static int vhw_imu_register(struct device *parent)
 {
 	struct spi_master *master = spi_alloc_master(parent, 0);
@@ -416,6 +426,7 @@ static int vhw_imu_register(struct device *parent)
 		spi_master_put(master);
 		return error;
 	}
+	vhw_spi_master = master;
 	if (!spi_new_device(master, &vhw_imu_info))
 		return -ENODEV;
 	error = device_create_file(parent, &dev_attr_imu_accel);
@@ -424,14 +435,13 @@ static int vhw_imu_register(struct device *parent)
 
 /* ---- the platform device that owns all of the above ----------------------------------- */
 
-static int vhw_board_probe(struct platform_device *pdev)
+static int vhw_board_setup(struct device *dev)
 {
 	static const struct backlight_properties backlight = {
 		.type = BACKLIGHT_RAW,
 		.max_brightness = 10,
 		.brightness = 4,
 	};
-	struct device *dev = &pdev->dev;
 	unsigned int i;
 	int error;
 
@@ -441,22 +451,67 @@ static int vhw_board_probe(struct platform_device *pdev)
 
 		if (IS_ERR(zone))
 			return PTR_ERR(zone);
+		vhw_zones[i].device = zone;
 	}
 	error = vhw_hwmon_register(dev);
 	if (error)
 		return error;
-	if (IS_ERR(backlight_device_register("backlight.9", dev, NULL, &vhw_backlight_ops,
-					     &backlight)))
-		return -ENODEV;
+	vhw_backlight = backlight_device_register("backlight.9", dev, NULL, &vhw_backlight_ops,
+						  &backlight);
+	if (IS_ERR(vhw_backlight)) {
+		error = PTR_ERR(vhw_backlight);
+		vhw_backlight = NULL;
+		return error;
+	}
 	vhw_gpio.dev = dev;
 	vhw_gpio_device = dev;
 	error = gpiochip_add(&vhw_gpio);
 	if (error)
 		return error;
+	vhw_gpio_added = true;
 	error = device_create_file(dev, &dev_attr_gpio_lines);
 	if (error)
 		return error;
 	return vhw_imu_register(dev);
+}
+
+/* Take back what a vhw_board_setup() that failed had registered, the last first. */
+static void vhw_board_undo(struct device *dev)
+{
+	unsigned int i;
+
+	device_remove_file(dev, &dev_attr_imu_gyro);
+	device_remove_file(dev, &dev_attr_imu_accel);
+	if (vhw_spi_master)
+		spi_unregister_master(vhw_spi_master);	/* and the sensor on it */
+	vhw_spi_master = NULL;
+	device_remove_file(dev, &dev_attr_gpio_lines);
+	if (vhw_gpio_added && gpiochip_remove(&vhw_gpio))
+		dev_warn(dev, "the GPIO lines are in use and stay\n");
+	vhw_gpio_added = false;
+	cancel_work_sync(&vhw_gpio_work);
+	if (vhw_backlight)
+		backlight_device_unregister(vhw_backlight);
+	vhw_backlight = NULL;
+	for (i = 0; i < ARRAY_SIZE(vhw_hwmon_devices); i++) {
+		if (vhw_hwmon_devices[i])
+			hwmon_device_unregister(vhw_hwmon_devices[i]);	/* with its files */
+		vhw_hwmon_devices[i] = NULL;
+	}
+	for (i = 0; i < ARRAY_SIZE(vhw_zones); i++) {
+		if (vhw_zones[i].device)
+			thermal_zone_device_unregister(vhw_zones[i].device);
+		vhw_zones[i].device = NULL;
+	}
+}
+
+static int vhw_board_probe(struct platform_device *pdev)
+{
+	int error = vhw_board_setup(&pdev->dev);
+
+	if (error)
+		vhw_board_undo(&pdev->dev);
+	return error;
 }
 
 static struct platform_driver vhw_board_driver = {
@@ -464,6 +519,7 @@ static struct platform_driver vhw_board_driver = {
 	.driver = {
 		.name = "vhw-board",
 		.owner = THIS_MODULE,
+		.suppress_bind_attrs = true,	/* one device, set up once at start-up */
 	},
 };
 

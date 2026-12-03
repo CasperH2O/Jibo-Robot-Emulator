@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-2.0
+
 The robot has four processor cores, and QEMU's vexpress-a15 machine provides up to four. The
 kernel's device tree for this machine describes the two-core test chip, so the kernel would
 start only two of them. Two more processor entries make it start all four.

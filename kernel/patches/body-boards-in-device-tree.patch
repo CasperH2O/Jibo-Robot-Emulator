@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-2.0
+
 A robot's device tree names its three motor boards, each with a part number and a revision, and
 the robot's board-firmware updater picks each board's firmware file by them
 (/proc/device-tree/jibo-bodyboards/<board>/part and revision, both text). The values are those

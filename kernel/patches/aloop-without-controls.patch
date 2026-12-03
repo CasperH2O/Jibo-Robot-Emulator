@@ -1,9 +1,12 @@
+SPDX-License-Identifier: GPL-2.0
+
 The robot's microphone converter and speaker amplifier are stood in for by loopback sound
 cards. A loopback card has mixer controls of its own, and the first of them sets the speed of
 its capture side. The robot's start-up scripts set the real chips' controls by number
 (/root/InAudioSetup.sh: "cset numid=1 1"), which on a loopback card lands on that speed control
 and makes the microphones run a quarter too fast. With "controls=0" a loopback card has no
-mixer controls, so those numbers address nothing, as on any card without them.
+mixer controls, so those numbers address nothing, as on any card without them. The driver
+reports a stream's changes through four of those controls; a card without them reports none.
 
 --- a/sound/drivers/aloop.c
 +++ b/sound/drivers/aloop.c
@@ -24,7 +27,54 @@ mixer controls, so those numbers address nothing, as on any card without them.
  
  #define NO_PITCH 100000
  
-@@ -1001,7 +1004,8 @@
+@@ -196,6 +199,13 @@
+ #define CABLE_VALID_CAPTURE	(1 << SNDRV_PCM_STREAM_CAPTURE)
+ #define CABLE_VALID_BOTH	(CABLE_VALID_PLAYBACK|CABLE_VALID_CAPTURE)
+ 
++/* robot-emulator: a card made without its controls (controls=0) has none to report a change of. */
++static void loopback_ctl_notify(struct snd_card *card, struct snd_ctl_elem_id *id)
++{
++	if (id->name[0])
++		snd_ctl_notify(card, SNDRV_CTL_EVENT_MASK_VALUE, id);
++}
++
+ static int loopback_check_format(struct loopback_cable *cable, int stream)
+ {
+ 	struct snd_pcm_runtime *runtime, *cruntime;
+@@ -228,18 +238,15 @@
+ 		setup = get_setup(cable->streams[SNDRV_PCM_STREAM_PLAYBACK]);
+ 		card = cable->streams[SNDRV_PCM_STREAM_PLAYBACK]->loopback->card;
+ 		if (setup->format != runtime->format) {
+-			snd_ctl_notify(card, SNDRV_CTL_EVENT_MASK_VALUE,
+-							&setup->format_id);
++			loopback_ctl_notify(card, &setup->format_id);
+ 			setup->format = runtime->format;
+ 		}
+ 		if (setup->rate != runtime->rate) {
+-			snd_ctl_notify(card, SNDRV_CTL_EVENT_MASK_VALUE,
+-							&setup->rate_id);
++			loopback_ctl_notify(card, &setup->rate_id);
+ 			setup->rate = runtime->rate;
+ 		}
+ 		if (setup->channels != runtime->channels) {
+-			snd_ctl_notify(card, SNDRV_CTL_EVENT_MASK_VALUE,
+-							&setup->channels_id);
++			loopback_ctl_notify(card, &setup->channels_id);
+ 			setup->channels = runtime->channels;
+ 		}
+ 	}
+@@ -248,9 +255,7 @@
+ 
+ static void loopback_active_notify(struct loopback_pcm *dpcm)
+ {
+-	snd_ctl_notify(dpcm->loopback->card,
+-		       SNDRV_CTL_EVENT_MASK_VALUE,
+-		       &get_setup(dpcm)->active_id);
++	loopback_ctl_notify(dpcm->loopback->card, &get_setup(dpcm)->active_id);
+ }
+ 
+ static int loopback_trigger(struct snd_pcm_substream *substream, int cmd)
+@@ -1001,7 +1006,8 @@
  }
  };
  
@@ -34,7 +84,7 @@ mixer controls, so those numbers address nothing, as on any card without them.
  {
  	struct snd_card *card = loopback->card;
  	struct snd_pcm *pcm;
-@@ -1021,7 +1025,8 @@
+@@ -1021,7 +1027,8 @@
  			setup->format = SNDRV_PCM_FORMAT_S16_LE;
  			setup->rate = 48000;
  			setup->channels = 2;
@@ -44,7 +94,7 @@ mixer controls, so those numbers address nothing, as on any card without them.
  									idx++) {
  				kctl = snd_ctl_new1(&loopback_controls[idx],
  						    loopback);
-@@ -1162,7 +1167,8 @@
+@@ -1162,7 +1169,8 @@
  	err = loopback_pcm_new(loopback, 1, pcm_substreams[dev]);
  	if (err < 0)
  		goto __nodev;

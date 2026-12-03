@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-2.0
+
 The robot's storage is an eMMC chip, /dev/mmcblk0, and its scripts and fstab use that name.
 QEMU's emulated SD card on this machine reads at well under 1 MB/s, so the virtual robot's disk
 is attached as a virtio block device instead, and appears under the robot's name.

@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-2.0
+
 The robot's eMMC chip has two small boot areas besides its main storage, /dev/mmcblk0boot0 and
 /dev/mmcblk0boot1, write-protected until their force_ro file is cleared. The robot keeps its
 bootloader's settings in the second: which root partition to start, and the count of starts
@@ -5,8 +7,8 @@ since an update. Each is a virtio disk of its own here. A disk whose serial numb
 robot's device names gets that name, so the names do not depend on the order the disks are found
 in, and a boot area gets the force_ro file and starts write-protected.
 
---- a/drivers/block/virtio_blk.c	2026-11-26 23:15:41.128868625 +0100
-+++ b/drivers/block/virtio_blk.c	2026-11-26 23:15:41.132468625 +0100
+--- a/drivers/block/virtio_blk.c
++++ b/drivers/block/virtio_blk.c
 @@ -680,11 +680,36 @@
  	__ATTR(cache_type, S_IRUGO|S_IWUSR,
  	       virtblk_cache_type_show, virtblk_cache_type_store);
