@@ -6,6 +6,10 @@ per fact. "Image" means a robot OS image a developer can obtain (see
 `tools/robot-collect.sh` gathers the output; "experiment" means something measured in the emulator
 by feeding the robot's unmodified software an input and reading its own output.
 
+`tools/robot-collect.sh` prints no keys, Wi-Fi settings or photos, and masks MAC addresses,
+the values of the robot's identity file and its host name (those of six characters or more)
+wherever they turn up. That is all it knows to mask: read its output before you share it.
+
 ## Disk and boot
 
 | Fact | Used by | Source |

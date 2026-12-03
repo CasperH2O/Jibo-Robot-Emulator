@@ -32,6 +32,11 @@ are given.
 
 ### Against the criteria for real time
 
+The results of `smoke/realtime.py` quoted in this file were measured with an earlier form of
+the check, in which the robot's sentence came before the swing instead of with it and motor
+time-outs were counted differently (see How to measure); they need a fresh run before they
+are quoted.
+
 | Criterion | Time scale 1 | Time scale 2 |
 |---|---|---|
 | `smoke/p0-boot.py` | passes (registry 21 s, system manager 39 s, every service 175 s, clean shutdown 49 to 60 s) | not run now |
@@ -114,9 +119,14 @@ and the page size (see The second round, below).
   WSL2 has) and divides each thread's samples into kinds of work. `tools/rvmeasure.py <profile>
   SECONDS` prints, per virtual processor, how its time divides into running guest code, waiting
   for the global lock and sleeping in wait-for-interrupt, the rates of QEMU's counters, the robot's
-  own busy share, how long takers of the lock waited (four classes), and which places in QEMU's
-  source took the lock. Both need our QEMU build (`qemu/build.sh`); the counters are in
-  `qemu/patches`.
+  own busy share, how long takers of the lock waited (four classes), which places in QEMU's
+  source took the lock, and how many floating-point operations and vectors took the short way
+  (`fp_fast`, `vec_fast`). Both need our QEMU build (`qemu/build.sh`); the counters are in
+  `qemu/patches`. QEMU keeps the times, the places and those two counts only while its
+  measuring switch (64) is on, which costs a clock read at every taking of the lock and so is
+  off by default: `tools/rvmeasure.py` turns it on for its interval and puts the switches back
+  as they were, also when it is interrupted. By hand: the monitor command `rv 127`, or
+  `RV_FLAGS=127` in QEMU's environment at the start.
 - **One thread of the robot:** a thread that is busy all the time stays on one virtual
   processor, so `tools/hostprof.py <profile> SECONDS NAME --thread vcpuN` lists the functions
   of QEMU that it spends its time in (`tools/guest-top.py --threads` says which processor).
@@ -127,10 +137,40 @@ and the page size (see The second round, below).
 - **One change against another, on one boot:** the changes of the second round each have a
   switch, and so has the third's. `RV_FLAGS` in QEMU's environment sets them at the start (a sum
   of 1 lock, 2 block lookup, 4 floating point, 8 CPSR, 16 jump caches, 32 vector arithmetic; 63,
-  all on, when it is not set), and `RV_PAGE_1K=1` keeps 1 KB pages. The monitor command
+  all six on, when it is not set; 64 is the measuring switch above), and `RV_PAGE_1K=1` keeps
+  1 KB pages. The monitor command
   `rv FLAGS` changes all but 16 while the robot runs, which is the only comparison that the
   host's own variation does not spoil:
   alternate the two settings several times and have the robot say its sentence under each.
+- **Speaking, moving and listening at once:** `smoke/realtime.py <profile>` has the robot,
+  every twelve seconds, say its sentence and play a three-second swing of all three axes at
+  the same time (the sentence is started so that the request for it returns at once), and
+  every other round hear "Hey Jibo" once the sentence is over. It reads the expression
+  service's events throughout, so that they do not pile up in the robot. What its lines mean:
+  - motor time-outs: `N of M samples had one, K board reports in all`. The boards are looked
+    at about five times a second while they follow an animation, from 0.3 s after the
+    expression service accepted it to 0.3 s before its end, and a board counts only once it
+    has had its first command of that animation. M samples, N of them with at least one
+    board reporting an expired command, K such reports. The check needs M above 0 and N 0.
+    A time-out shorter than the time between two samples can go unseen. (The earlier form of
+    the check counted board reports against samples: "3 of 10 samples" there can be one
+    sample in which all three boards reported one.)
+  - the wake word: sent every other round, and heard every time it was sent;
+  - the swing: how far each axis went in each animation, which must lie between 1.6 and 2.4
+    times the animated angle, in every animation;
+  - speech: the median span of the sentences and the median number of pauses, with the
+    longest sentence and the most pauses beside them.
+
+  Its numbers go to `data/robots/<profile>/run/realtime.json`, under `numbers`: `timescale`;
+  `mode`, the mode the robot runs in as its own `jibo-getmode` names it; `idle_percent` and
+  `robot_seconds`; `rounds`, `wall_s` and `speaker_recorded_s`; `motor_timeouts` (board
+  reports), `motor_timeout_samples` and `motor_samples`; `joint_range_rad` and `swings_rad`
+  (per animation, per axis); `xrun_lines`; `wake_word_detections` and `wake_words_sent`;
+  `speech_spans_s` and `speech_gaps`; and in mode `normal`, registered with a cloud,
+  `browser` (`frames`, `frames_per_s`, `would_fail`, `error`) for the stand-in for the page.
+  The first run has the robot say "Hey Jibo" and keeps the recording in
+  `data/sounds/hey-jibo.raw`. `--first-contact` touches the screen to start the main skill's
+  first contact, which writes the robot's progress to its cloud.
 - **The host's own speed varies by 10% or more from one boot to the next** (boots took 330 to 460 s
   for the same code, longer when something else used the machine). Compare a change with a run
   of the same code, and never trust one interval. A single thread did 105 units of work a second
@@ -195,7 +235,7 @@ against its absence on one boot. None changes what the robot can observe;
 | **4 KB guest pages on the vexpress board.** Its processors have no smaller page, but QEMU settled the page size at its 1 KB minimum before the processors existed: four TLB entries to a guest page, and no direct jump between blocks that are not in the same 1 KB | With the rest: every service up after 220 s instead of 540 s that day; idle at rest +6 points; speech little |
 | **The global lock is tried for 50 µs before sleeping for it** (switch 1). The lock is held for a microsecond or so at a time, far less than it takes to wake a sleeping thread | The biggest single step. Lock waits from 12 to 24% of each processor's time to about 2%; the sentence 4.3 s to 3.3 s, pauses 10 to 2 |
 | **Short block lookup** (switch 2): the jump cache entry carries the block's flags and code address, so the common lookup reads one entry and nothing else | The speech thread's 18 to 20 million lookups a second each got shorter; 91 to 95% of all lookups go this way |
-| **Short floating-point add, subtract, multiply, divide** (switch 4), in exactly the cases where QEMU's softfloat itself uses the host's arithmetic, without the calls around it; and the helpers that touch no guest register are declared so | Small. `smoke/fp-equal.py`: results and FPSCR identical over 3.7 million operations in eight FPSCR states |
+| **Short floating-point add, subtract, multiply, divide** (switch 4), in cases where QEMU's softfloat itself uses the host's arithmetic (not all of them), without the calls around it; and the helpers that touch no guest register are declared so | Small. `smoke/fp-equal.py`: results and FPSCR flags identical both ways, in eight FPSCR states, the short way possible in three of them ([DEVIATIONS.md](DEVIATIONS.md), Emulator, says what the check covers) |
 | **A CPSR write recomputes QEMU's flags only when the mode, endianness, IL or PAN changed** (switch 8). The kernel masks and unmasks interrupts with such writes | 720,000 needless recomputations a second gone; the sentence 2.55 s to 2.25 s |
 | **The jump caches keep their contents** (switch 16): entries are marked with the address space they are for (CONTEXTIDR), or as the same in all of them (the page table's nG bit clear, for a block within one page), so a process switch no longer empties the cache; a block that ends no longer empties every processor's cache; a page flushed from the TLB takes only its own entries; 16,384 entries with a hash over the whole page number | Lookups that go the long way (the hash table) from 3.0 million a second to 1.1 million |
 
@@ -360,6 +400,7 @@ before its reads were enlarged.
 | **Our QEMU: the global lock left out where it only made processors wait** (`qemu/patches/0001`) | 21% to 47 to 49% idle at rest at time scale 1 |
 | **Our QEMU, second round** (`qemu/patches/0002`): 4 KB pages, the lock tried before sleeping, short block lookup, jump caches that keep their contents, fewer flag recomputations, short floating-point arithmetic | 47 to 49% to 66 to 75% idle at rest; the sentence from 3.5 to 4.0 s to 1.8 to 2.1 s on a quiet host; every service up in 3 to 4 minutes |
 | **Our QEMU, third round** (`qemu/patches/0003`): NEON single-precision vector arithmetic by the host, a vector at a time | The microphone array's thread from 1.3 to 1.45 processors at real time to about one; with speech enhancement on at time scale 2 the check passes two runs in three |
+| **Our QEMU, fourth patch** (`qemu/patches/0004`): guards for what the first three count on, the measuring behind a switch (64) that is off by default, counters of the short floating-point ways; and the build compiled for a fixed processor, x86-64-v2, where the builds measured in this file were compiled for the host's own | No change in speed is intended; still to be confirmed with `smoke/realtime.py` against the build before it (if it is slower, `QEMU_MCPU=x86_64_v3 qemu/build.sh` and measure again) |
 | Counters in QEMU (`info jit`) | Made the above visible |
 
 ## What has not been tried

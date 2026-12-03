@@ -21,14 +21,14 @@ A profile is a file `profiles/<name>.json`; every script takes that name. Its se
 
 | Setting | What it does | Without it |
 |---|---|---|
-| `"name"` | The virtual robot's name: its state is kept under `data/robots/<name>/`, and its made-up identity is `robot-emu-<name>`. A copy of a profile under another file name with its own `"name"` is another robot | required |
+| `"name"` | The virtual robot's name: its state is kept under `data/robots/<name>/`, and its made-up identity is `robot-emu-<name>`. Letters, digits, dashes and underscores, beginning with a letter or a digit, at most 40; no two profile files may have the same. A copy of a profile under another file name with its own `"name"` is another robot | required |
 | `"description"` | For people | |
 | `"image"` | Where the partitions come from. `"kind": "flash-archive"` is a downloaded OS image, pinned by address, size and SHA-256 (`scripts/fetch-image`); `"kind": "backup-set"` is a backup of your own robot (`scripts/import-backup`). The `"id"` names the directory under `data/images/`; profiles with the same id share the image, which is never changed | required |
 | `"mode"` | The robot's mode on a newly built disk: `int-developer`, `developer`, `normal` or `oobe` | required for a downloaded image; a backup keeps the robot's own |
 | `"identity"` | Values of your own for the made-up identity: `serial_number`, `name`, `cpuid`, `wifi_mac` | `VM0000000001`, `robot-emu-<name>`, and so on |
-| `"strip_identity"` | For a backup: `true` gives the made-up identity and host name instead of the robot's own, and removes its keys for a cloud | the clone is the robot it was copied from |
+| `"strip_identity"` | For a backup: `true` gives the made-up identity and host name instead of the robot's own, removes its keys for a cloud and the Wi-Fi networks it knows, and checks that nothing else on the partition still names the robot (see below) | the clone is the robot it was copied from |
 | `"internet"` | `true` gives the robot a way out to the internet through its wired port | it reaches this machine and nothing else |
-| `"timescale"` | How many times slower than yours the robot's clock runs: 1 is real time ([DEVIATIONS.md](DEVIATIONS.md), Time) | 4 |
+| `"timescale"` | How many times slower than yours the robot's clock runs: 1, 2, 4, 8 or 16; 1 is real time ([DEVIATIONS.md](DEVIATIONS.md), Time). `ROBOTEMU_TIMESCALE` in the environment overrides it while it is set, with the same values | 4 |
 | `"audio": {"speech_enhancement": false}` | Turns off the microphone array's processing, which the emulated processors cannot keep up with at time scale 1; at 2 they nearly can ([DEVIATIONS.md](DEVIATIONS.md), Configuration) | on, as on a robot |
 | `"screen": {"forward_gl": false}` | The robot draws a skill's 3D graphics itself, whether or not a browser shows it ([DEVIATIONS.md](DEVIATIONS.md), Skill runtime) | a browser showing the robot draws them |
 | `"cloud"` | Where the robot's cloud is; see [Giving the robot a cloud](#giving-the-robot-a-cloud) | the robot's host names are left alone |
@@ -50,8 +50,19 @@ scripts/emu clone start
 
 - The clone **is** your robot as it was: its mode, name, serial number, and any keys for a
   cloud. Do not let both be online as the same robot. `"strip_identity": true` in the profile
-  gives the clone a made-up identity and host name and removes the keys when the disk is built; `"mode"`
-  gives it a mode other than the robot's.
+  gives the clone a made-up identity and host name and removes the keys and the Wi-Fi
+  networks when the disk is built; `"mode"` gives it a mode other than the robot's.
+- What `"strip_identity"` does to the copy of the var partition: the files that say who the
+  robot is (its identity, its keys, its host name and hosts file, its Wi-Fi settings) are
+  overwritten on the partition before they are replaced or removed, since removing a file
+  leaves what was in it. Then the whole partition is searched for the robot's old serial
+  number, name, processor id, Wi-Fi address, host name and cloud keys, as its files give them
+  once the partition's journal has been played back: what is found in space nothing uses is
+  overwritten too. If a file in use still names the robot (a log, say, or a setting kept in
+  its Wi-Fi or hosts file), no disk is built, and the message says which kind of value is in
+  which file, never the value itself. Nor is a disk built from a backup whose identity or key
+  file cannot be read: what it holds could not be searched for. A value shorter than six
+  characters cannot be told from ordinary text and is not searched for; the build says so.
 - The backup holds no bootloader settings, so the clone starts from its first root partition.
 - Without a `"timescale"` the clone's clock runs four times slower than yours. An OS from 2018
   on can run at 1, as the Phoenix profile does; an earlier one cannot
@@ -65,7 +76,9 @@ scripts/emu clone start
 - A clone reaches the host and nothing else. `"internet": true` in its profile gives it a way
   out, as a robot has through its Wi-Fi ([DEVIATIONS.md](DEVIATIONS.md), Machine and kernel).
   Give it a made-up identity first (`"strip_identity": true`) unless the robot itself is
-  switched off for good: what a clone tells a server, it tells it as that robot.
+  switched off for good: what a clone tells a server, it tells it as that robot. Without
+  `"internet": true` the way out is kept closed by giving the robot no default route: a
+  setting inside the robot, not a wall. Do not rely on it to contain an image you do not trust.
 - The upgrade to BE/5x1 that its community describes for a robot that was never set up can be
   done on such a copy: start it in the developer mode the upgrade asks for, and run the
   community's commands in it (`scripts/emu be shell`). The robot's own updater then restarts
@@ -127,8 +140,15 @@ and start the emulator.
 
 ## Host requirements
 
-- Linux on x86-64 (WSL2 works). Debian or Ubuntu for now: `scripts/setup` unpacks `.deb`
-  files with `dpkg-deb`.
-- Python 3.11 or newer, `curl`, `patch`, `e2fsprogs` (`debugfs`, `e2fsck`), `sgdisk`.
+- Linux on x86-64 (WSL2 works). It is built and tested on Ubuntu 24.04: `scripts/setup`
+  unpacks pinned `.deb` files of that release with `dpkg-deb`, and `qemu/build.sh` links
+  against that release's libraries.
+- Python 3.11 or newer, `curl`, `patch`, `openssl` (for a profile that maps cloud host names),
+  `e2fsprogs` (`debugfs`, `e2fsck`), `sgdisk`. `scripts/setup --check` lists what is missing.
+- For `qemu/build.sh` also these packages of the system: `zlib1g`, `libpixman-1-0`, `libffi8`,
+  `libpcre2-8-0`, and `/usr/bin/python3`. It stops and names what is missing. The binary is
+  compiled for a fixed processor, x86-64-v2, so that it runs on any x86-64 host of the last
+  fifteen years; `QEMU_MCPU` names another. After a change to `qemu/patches/` it unpacks the
+  source afresh and builds again.
 - No root, no KVM, no Docker needed. About 12 GB of free disk for one profile, and 2 GB of
   memory in `/dev/shm` for the virtual robot's memory.

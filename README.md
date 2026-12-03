@@ -13,11 +13,16 @@ boards with its real motion stack, and speaks and hears its wake word through a 
 browser. Registered with its cloud, each shows its main skill, which your browser draws from
 the skill's own WebGL calls, and answers "Hey Jibo, what time is it". The robot can be tipped,
 lifted, touched and taken off its charger; its disk can be kept and put back; skills can be
-installed; and its own updater installs an OS update and restarts into it. The Phoenix robot
-runs in real time on a laptop, with our own build of QEMU, and speaks without stuttering as
-long as the laptop has nothing else to do ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)); in
-mode `normal` both are better at half speed. [docs/DEVIATIONS.md](docs/DEVIATIONS.md) lists every difference from a
-real robot.
+installed; and its own updater installs an OS update and restarts into it. The upgraded copy
+takes later updates as a robot does, from the 5x1 update server with the robot's own updater:
+brought to the latest 5x1 software that way, it is kept as a snapshot, a "golden master" that
+every test starts from ([docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md)). The Phoenix robot
+runs in real time on a laptop in its developer mode, with our own build of QEMU, and speaks
+without stuttering as long as the laptop has nothing else to do
+([docs/PERFORMANCE.md](docs/PERFORMANCE.md)); in mode `normal`, and on the upgraded copy,
+both are better at half speed. The microphone array's processing (beam forming, echo
+cancelling) is off in the profiles: at real time it does not keep up yet, and at half speed
+nearly. [docs/DEVIATIONS.md](docs/DEVIATIONS.md) lists every difference from a real robot.
 
 This repository contains **no robot software**. You download a community OS image or bring a
 backup of your own robot; see [docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md). It also ships
@@ -25,7 +30,8 @@ no cloud: the virtual robot talks to whichever server its profile points at.
 
 ## Quick start
 
-On x86-64 Linux or WSL2 (Debian/Ubuntu), with Python 3.11+, `curl`, `e2fsprogs` and `sgdisk`:
+On x86-64 Linux or WSL2 (Ubuntu 24.04 is what it is built and tested on), with Python 3.11+,
+`curl`, `patch`, `openssl`, `e2fsprogs` and `sgdisk`:
 
 ```sh
 scripts/setup                 # fetch pinned QEMU, kernel source and compilers into data/ (no root)
@@ -42,7 +48,13 @@ scripts/emu phoenix stop       # a clean shutdown; it waits for a robot that is 
 ```
 
 A robot that restarts itself (`reboot`, or its updater) comes back by itself, from the root
-partition its bootloader settings name.
+partition its bootloader settings name. `stop --timeout N` gives the shutdown N seconds
+before the power is cut.
+
+One virtual robot runs at a time: the bridge's port and the robot's forwarded ports are fixed.
+`start` refuses while another profile's robot runs, and `exec`, `install`, `skills`, `launch`
+and the other commands that talk to a robot, like the tools in `tools/`, refuse unless the
+profile they name is the one running.
 
 A robot of your own can be cloned from a partition backup set: `scripts/import-backup clone
 <the set>`, `scripts/build-disk clone`, `scripts/emu clone start`
@@ -59,19 +71,34 @@ running robot in a developer mode, `scripts/emu phoenix install <directory>` put
 
 Then open **http://127.0.0.1:8290/** for the robot's screen, light ring, joint angles, touch
 and sound, and to handle the robot: touch its head, tip, turn, lift or drop it, take it off its
-charger. `smoke/p0-boot.py`, `p1-services.py`, `p2-screen.py`, `p2-forwarding.py` and
-`p3-body.py` (each with the profile name, here `phoenix`) run the gate checks on a robot,
-`smoke/realtime.py` checks that it speaks, moves and listens at once without falling behind,
-`smoke/handling.py` that it notices being turned, tipped, dropped, touched and unplugged,
-`smoke/touch.py` that a finger on the screen is reported as a real panel reports one and lands
-where it is put,
-`smoke/skill-install.py` that a skill can be installed, started and removed,
-`smoke/p6-update.py` that the robot's own updater installs an OS update and restarts into it, and
-`smoke/fp-equal.py` that our QEMU's shorter floating-point arithmetic changes no result;
-`smoke/cloud-gateway.py`, `smoke/gl-state.py`, `smoke/bootloader.py` and `smoke/board-flash.py`
-(the emulated motor boards take a firmware as the robot's updater gives them one) need no robot;
-`smoke/without-robot.py` runs those four and `scripts/publication-check` in one go; a fresh
-checkout is enough for it.
+charger.
+
+The checks in `smoke/` take the profile name (here `phoenix`) and need a robot's image. Each
+says at its top what it checks and what it needs (all but `fp-equal.py` also with `--help`),
+prints PASS and FAIL lines, and ends with GO or NO-GO. A check on a running robot (but
+`fp-equal.py`, which counts no time) stops when the robot's time scale is not the one the
+profile, or `ROBOTEMU_TIMESCALE`, gives now.
+
+| Check | What it checks | The robot | What it changes |
+|---|---|---|---|
+| `p0-boot.py` | The robot's own init brings up its registry and system manager, then every service | Stopped: it starts it | Shuts the robot down again, also when it fails or is interrupted |
+| `p1-services.py` | Every service runs, and the real motion stack moves the emulated body | Stopped: it starts it; or running, with `--running` | Leaves it running, its light ring as it found it |
+| `p2-screen.py` | The skill runtime draws on the virtual screen, WebGL included | Stopped: it starts it in mode `normal`, drawing by itself; or running, with `--running` | Leaves it running in mode `normal`; the disk's own mode is back in place for the next start |
+| `p2-forwarding.py` | A browser can draw the skill's WebGL | Running in mode `normal`, with the bridge forwarding WebGL | Nothing |
+| `p3-body.py` | The robot's voice reaches the bridge, and it hears its wake word | Running, in a developer mode | Nothing |
+| `realtime.py` | It speaks, moves and listens at once without falling behind | Running; at time scale 1 for real time | The first run records the wake word in the robot's voice, in `data/sounds/hey-jibo.raw`. In mode `normal`, registered with a cloud, `--first-contact` starts the main skill's first contact, which writes to the cloud account |
+| `handling.py` | It notices being turned, tipped, dropped, touched and unplugged | Running, every service up | Leaves it upright, on its charger, with a full battery |
+| `touch.py` | A finger on the screen is reported as a real panel reports one, and lands where it is put | Running in a developer mode, with the bridge forwarding WebGL | Nothing left behind |
+| `skill-install.py` | A skill can be installed, started and removed | Running in a developer mode | Takes its skill off again |
+| `p6-update.py` | The robot's own updater installs an OS update and restarts into it | Stopped: it starts it | Keeps the snapshot `before-p6-update`, puts the disk back, and deletes the snapshot only once the disk equals it. A run that was killed leaves it: the next run refuses until it has been restored and forgotten |
+| `fp-equal.py` | Our QEMU's short floating-point arithmetic changes no result | Running, on our QEMU build | Nothing |
+
+`smoke/common.py` is what these share; it is not a check. `smoke/cloud-gateway.py`,
+`smoke/gl-state.py`, `smoke/bootloader.py`, `smoke/board-flash.py` (the emulated motor boards
+take a firmware as the robot's updater gives them one) and `smoke/disk-copy.py` (the copy that
+snapshots are made with) need no robot; `smoke/without-robot.py` runs those five and
+`scripts/publication-check` in one go. A checkout is enough for it, with `git`, `bash` and
+`openssl` on the machine (and `node` for the page scripts, which it otherwise skips and says so).
 
 The robot can also have a 3D body: jibo-web-sim, opened with `?backend=robot-vm` (its branch
 `feat/robot-vm-backend`), follows the virtual robot's joints and light ring, shows its screen
@@ -107,7 +134,7 @@ Things to know:
 
 | File | What it is |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Diagram, hardware boundaries, disk layout |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Diagram, hardware boundaries, the bridge's requests, disk layout, run directory |
 | [docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md) | What is fetched for you, what you supply, host requirements |
 | [docs/DEVIATIONS.md](docs/DEVIATIONS.md) | Every way the virtual robot differs from a real one |
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Where the robot's time goes, what was tried, what could bring real time |
@@ -116,6 +143,15 @@ Things to know:
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Kernel code under `kernel/` is GPL-2.0.
+MIT, see [LICENSE](LICENSE), except two kinds of change to other projects' code:
+
+- `kernel/patches/` and `kernel/stubs/`, changes to and additions for Linux: GPL-2.0. Each
+  file carries the line `SPDX-License-Identifier: GPL-2.0`.
+- `qemu/patches/`, changes to QEMU: GPL-2.0-or-later. Each patch carries the line
+  `SPDX-License-Identifier: GPL-2.0-or-later`, and so does each file a patch adds.
+
+The text of the GPL is in [LICENSES/GPL-2.0.txt](LICENSES/GPL-2.0.txt). The build scripts
+`kernel/build.sh` and `qemu/build.sh` and the kernel's `kernel/config.fragment` are MIT and
+say so in an SPDX line.
 
 Jibo is a trademark of its owner. This is an independent community project.
