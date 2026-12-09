@@ -1,1 +1,1 @@
-"""Tooling for jibo-robot-emulator. Standard library only."""
+"""Tooling for the Jibo Robot Emulator (robot-emulator). Standard library only."""

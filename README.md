@@ -1,4 +1,4 @@
-# jibo-robot-emulator
+# Jibo Robot Emulator
 
 Boot Jibo's real robot software in an emulator, with a browser as its body.
 
