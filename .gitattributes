@@ -1,0 +1,2 @@
+# Keep line endings as LF on every platform: the scripts run in Linux.
+* text=auto eol=lf
