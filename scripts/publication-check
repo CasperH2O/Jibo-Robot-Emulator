@@ -9,7 +9,10 @@ says: the history is published with the repository. Names are read like contents
 files, branches and tags. The names and addresses of the people in the commits are searched for
 keys and for a robot's values, and printed for you to read: they are published too. It fails on
 - a file that is not text, or a large one: robot software, recordings, pictures and archives
-  are fetched or made on your machine and never committed;
+  are fetched or made on your machine and never committed. The one exception is a screenshot
+  for the documents: docs/img/<name>.png, at most 512 KB, with no chunk but the picture's own
+  (so no text, camera or time stamp metadata). What a screenshot shows is for you to read
+  before you commit it: nothing here can;
 - a file named like a key or a robot's state;
 - a private key, a cloud key or an access token;
 - a path into somebody's home directory, and this machine's user name;
@@ -42,6 +45,22 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 DATA = REPO / 'data'
 LARGEST = 256 * 1024  # bytes; the longest document here is a third of that
+SCREENSHOT = re.compile(r'docs/img/[\w-]+\.png')
+SCREENSHOT_LARGEST = 512 * 1024
+PICTURE_CHUNKS = {b'IHDR', b'PLTE', b'IDAT', b'IEND'}
+
+
+def plain_screenshot(path, data):
+    """A PNG for the documents whose every chunk is the picture itself."""
+    if not SCREENSHOT.fullmatch(path) or len(data) > SCREENSHOT_LARGEST or data[:8] != b'\x89PNG\r\n\x1a\n':
+        return False
+    position = 8
+    while position + 8 <= len(data):
+        length = int.from_bytes(data[position:position + 4], 'big')
+        if data[position + 4:position + 8] not in PICTURE_CHUNKS:
+            return False
+        position += 12 + length
+    return position == len(data)
 STATE_NAMES = re.compile(r'(^|/)(credentials|identity)\.json$|\.(pem|key|crt|p12|pfx|keys|env)$', re.I)
 SECRETS = [
     ('a private key', re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')),
@@ -242,6 +261,8 @@ def check_file(path, data, words, shown, elsewhere):
     place = shown if sum(map(len, found.values())) == before else elsewhere
     if STATE_NAMES.search(path):
         note('no keys or robot state by name', place, 'named like a key or a robot\'s state')
+    if plain_screenshot(path, data):
+        return
     if len(data) > LARGEST:
         note('only text, and no large files', place, f'{len(data) // 1024} KB')
     try:
