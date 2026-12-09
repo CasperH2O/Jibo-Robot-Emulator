@@ -69,9 +69,20 @@ running robot in a developer mode, `scripts/emu phoenix install <directory>` put
 `launch <name>` and `terminate <name>` start and end one, `skills` lists them, `uninstall
 <name>` removes one.
 
-Then open **http://127.0.0.1:8290/** for the robot's screen, light ring, joint angles, touch
-and sound, and to handle the robot: touch its head, tip, turn, lift or drop it, take it off its
-charger.
+Then open **http://127.0.0.1:8290/**, the built-in web page. It is the robot's body:
+
+![The web page with the 5x1 robot's eye on its screen](docs/img/web-ui.png)
+
+- **Screen:** what the robot draws, here BE's eye, and below it the robot's light ring. Click
+  or drag on the screen to touch it. The page draws the skill's 3D graphics, and has to stay
+  open for that.
+- **Body:** the three joint angles: head, torso and base.
+- **Sound:** hear the robot speak, and talk to it with a hold-to-talk button.
+- **Controls:** the power button, the six head pads, and handling: tip the robot sideways or
+  forward, turn it, lift it, drop it, set its battery and take it off its charger.
+- **Status:** the bridge, the guest agent, the motor boards and the screen.
+
+The same state is at `http://127.0.0.1:8290/state`.
 
 The checks in `smoke/` take the profile name (here `phoenix`) and need a robot's image. Each
 says at its top what it checks and what it needs (all but `fp-equal.py` also with `--help`),
