@@ -131,7 +131,7 @@ WORK_LIST = ('var', '/jibo/ota.json')  # the updater's list of updates, and how 
 def read(profile, partition, path, missing_ok=False):
     """A file's content from one partition of the emulator's disk (the emulator must be stopped); None,
     if that is allowed, when the partition has no such file."""
-    target = disk.vm_dir(profile)
+    target = disk.robot_dir(profile)
     layout = json.loads((target / 'disk.json').read_text())['partitions']
     start = next(part['start'] for part in layout if part['name'] == partition)
     try:

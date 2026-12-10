@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P3 check (partial gate): the robot's body is usable from outside through the bridge.
+"""Body check: the robot's body is usable from outside through the bridge.
 
     smoke/p3-body.py <profile>
 

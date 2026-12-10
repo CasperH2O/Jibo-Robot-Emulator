@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P2 check: the skill's WebGL can be drawn outside the robot.
+"""Forwarding check: the skill's WebGL can be drawn outside the robot.
 
     smoke/p2-forwarding.py <profile> [seconds]
 

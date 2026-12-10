@@ -24,7 +24,7 @@ def check(name, ok, detail=''):
 
 
 def main():
-    home = disk.vm_dir(PROFILE)
+    home = disk.robot_dir(PROFILE)
     shutil.rmtree(home, ignore_errors=True)  # what a run that was cut short left
     home.mkdir(parents=True, exist_ok=True)
     try:

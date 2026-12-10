@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""P0 gate: the robot's own init boots and brings up the registry and the system manager.
+"""Boot check: the robot's own init boots and brings up the registry and the system manager.
 
     smoke/p0-boot.py <profile>
 
-Boots the virtual robot (it must be stopped), checks the gate, measures boot time and how much
+Boots the virtual robot (it must be stopped), checks it, measures boot time and how much
 of the host's processors QEMU uses just after it, waits until every service has started, shuts
 the robot down again (also when the check fails or is interrupted) and writes the numbers to
 data/robots/<profile>/run/p0-boot.json.
@@ -40,7 +40,7 @@ def wait_for_boot(started, times):
 
 
 def look_inside(machine):
-    """The gate's checks of the booted robot."""
+    """The checks of the booted robot."""
     def run(command):
         try:
             return machine.execute(command, timeout=60)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1 gate: every native service runs, and the real motion stack moves the emulated body.
+"""Services check: every native service runs, and the real motion stack moves the emulated body.
 
     smoke/p1-services.py <profile> [--running]
 

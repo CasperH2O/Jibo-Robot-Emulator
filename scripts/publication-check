@@ -11,7 +11,7 @@ keys and for a robot's values, and printed for you to read: they are published t
 - a file that is not text, or a large one: robot software, recordings, pictures and archives
   are fetched or made on your machine and never committed. The one exception is a screenshot
   for the documents: docs/img/<name>.png, at most 512 KB, with no chunk but the picture's own
-  (so no text, camera or time stamp metadata). What a screenshot shows is for you to read
+  and nothing after its end (so no text, camera or time stamp metadata). What a screenshot shows is for you to read
   before you commit it: nothing here can;
 - a file named like a key or a robot's state;
 - a private key, a cloud key or an access token;
@@ -50,17 +50,6 @@ SCREENSHOT_LARGEST = 512 * 1024
 PICTURE_CHUNKS = {b'IHDR', b'PLTE', b'IDAT', b'IEND'}
 
 
-def plain_screenshot(path, data):
-    """A PNG for the documents whose every chunk is the picture itself."""
-    if not SCREENSHOT.fullmatch(path) or len(data) > SCREENSHOT_LARGEST or data[:8] != b'\x89PNG\r\n\x1a\n':
-        return False
-    position = 8
-    while position + 8 <= len(data):
-        length = int.from_bytes(data[position:position + 4], 'big')
-        if data[position + 4:position + 8] not in PICTURE_CHUNKS:
-            return False
-        position += 12 + length
-    return position == len(data)
 STATE_NAMES = re.compile(r'(^|/)(credentials|identity)\.json$|\.(pem|key|crt|p12|pfx|keys|env)$', re.I)
 SECRETS = [
     ('a private key', re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')),
@@ -251,6 +240,24 @@ def check_text(place, text, words):
     """The same in a text; place is a file or a commit."""
     for number, line in enumerate(text.splitlines(), 1):
         check_line(f'{place}:{number}', line, words)
+
+
+def plain_screenshot(path, data):
+    """A PNG for the documents that is the picture and nothing else: its header first, only the
+    picture's own chunks, and no byte after its end, where a viewer would show nothing."""
+    if not SCREENSHOT.fullmatch(path) or len(data) > SCREENSHOT_LARGEST or data[:8] != b'\x89PNG\r\n\x1a\n':
+        return False
+    position, first = 8, True
+    while position + 12 <= len(data):
+        length = int.from_bytes(data[position:position + 4], 'big')
+        kind = data[position + 4:position + 8]
+        if kind not in PICTURE_CHUNKS or (kind == b'IHDR') != first:
+            return False
+        first = False
+        position += 12 + length
+        if kind == b'IEND':
+            return position == len(data)
+    return False
 
 
 def check_file(path, data, words, shown, elsewhere):

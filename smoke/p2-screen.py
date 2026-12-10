@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P2 gate: the robot's own skill runtime draws on the virtual screen, WebGL included.
+"""Screen check: the robot's own skill runtime draws on the virtual screen, WebGL included.
 
     smoke/p2-screen.py <profile> [--running]
 
@@ -84,7 +84,7 @@ def put_mode_back(machine, content):
 
 
 def look(machine, bridge, running, started, numbers):
-    """The gate's checks of a robot that is starting, or running, in mode "normal"."""
+    """The checks of a robot that is starting, or running, in mode "normal"."""
     def run(command, timeout=120):
         try:
             return machine.execute(command, timeout=timeout)

@@ -3,8 +3,8 @@
 
     smoke/realtime.py <profile> [--seconds N] [--first-contact]
 
-Checks a virtual robot that is running at time scale 1. Every twelve seconds (longer at a time
-scale above 2, where the swing would not fit), for N seconds
+Checks a running virtual robot at its time scale; at 1 this is the real-time check. Every
+twelve seconds (longer at a time scale above 2, where the swing would not fit), for N seconds
 (default 120), it has the robot say a sentence through its speech service, play a three-second
 swing of all three axes through its expression service, and (every other round, just after the
 sentence) hear "Hey Jibo" at its microphones, while it moves and its other services run. Over

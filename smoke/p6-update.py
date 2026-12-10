@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P6 check: the robot's own updater installs an OS update on its other root partition, and the
+"""Update check: the robot's own updater installs an OS update on its other root partition, and the
 robot restarts into it.
 
     smoke/p6-update.py <profile>
@@ -107,7 +107,7 @@ def put_disk_back(machine, profile):
     if robot_off(machine):
         with machine.exclusive():  # no start while the disk is copied
             kept = disk.restore(profile, SNAPSHOT)
-    home = disk.vm_dir(profile)
+    home = disk.robot_dir(profile)
     restored = bool(kept) and not machine.pid() and same_bytes(home / 'disk.img', kept) and all(
         same_bytes(home / f'{area}.img', kept.with_suffix(f'.{area}')) for area in disk.BOOT_AREAS)
     if restored:

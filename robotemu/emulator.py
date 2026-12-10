@@ -110,7 +110,7 @@ class Emulator:
         self.profile = profile
         self.ram = Path('/dev/shm') / f"robot-emu-{profile['name']}.ram"  # guest memory; in host RAM
         self.timescale = timescale(profile)
-        self.dir = disk.vm_dir(profile)
+        self.dir = disk.robot_dir(profile)
         self.run = self.dir / 'run'
         self.name = profile.get('file', profile['name'])  # as the scripts take it
 

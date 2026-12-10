@@ -82,8 +82,8 @@
       <div id="screen-off">Nothing is displayed yet.</div>
     </div>
     <div class="ring" id="ring" title="Light ring"></div>
-    <p class="note">Click or drag on the screen to touch it. The robot runs in slow motion: its clock is
-      <span id="scale">several</span> times slower than yours.</p>
+    <p class="note">Click or drag on the screen to touch it. <span id="pace">The robot runs in slow motion: its
+      clock is several times slower than yours.</span></p>
     <p class="note"><label><input type="checkbox" id="draw-here" checked> Draw the robot's 3D graphics in this
       browser</label> <span id="draw-note"></span></p>
   </section>
@@ -183,7 +183,8 @@ async function refreshState() {
     $('s-bridge').className = 'state-good';
     $('s-agent').textContent = state.agent ? 'connected' : 'not connected';
     $('s-agent').className = state.agent ? 'state-good' : 'state-warn';
-    $('scale').textContent = state.timescale;
+    $('pace').textContent = state.timescale === 1 ? 'The robot runs in real time.'
+      : `The robot runs in slow motion: its clock is ${state.timescale} times slower than yours.`;
     const boards = Object.values(state.boards);
     const indexed = boards.filter(board => board.indexed).length;
     $('s-boards').textContent = boards.every(board => board.streaming)

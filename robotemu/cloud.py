@@ -43,7 +43,7 @@ def hosts(profile):
 
 
 def directory(profile):
-    return disk.vm_dir(profile) / 'cloud'
+    return disk.robot_dir(profile) / 'cloud'
 
 
 def _openssl(*arguments, cwd):
@@ -88,7 +88,7 @@ def credentials(profile):
     """The robot's keys for its cloud, or None when the profile names none or the file is not
     there yet (the robot then behaves as one that was never registered)."""
     name = profile.get('cloud', {}).get('credentials')
-    path = disk.vm_dir(profile) / name if name else None
+    path = disk.robot_dir(profile) / name if name else None
     if not path or not path.exists():
         return None
     given = json.loads(path.read_text())

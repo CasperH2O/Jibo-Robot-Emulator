@@ -100,7 +100,7 @@ async def main():
     if deaf:
         PROFILE['cloud']['hosts']['deaf.example.test'] = f'http://127.0.0.1:{deaf}'
     where = cloud.directory(PROFILE)
-    shutil.rmtree(disk.vm_dir(PROFILE), ignore_errors=True)
+    shutil.rmtree(disk.robot_dir(PROFILE), ignore_errors=True)
     try:
         where.mkdir(parents=True)
         (where / 'credentials.json').write_text(json.dumps(
@@ -191,7 +191,7 @@ async def main():
         server.close()
         for one in held:
             one.close()
-        shutil.rmtree(disk.vm_dir(PROFILE), ignore_errors=True)
+        shutil.rmtree(disk.robot_dir(PROFILE), ignore_errors=True)
     print('GO' if all(checks) else 'NO-GO')
     return 0 if all(checks) else 1
 

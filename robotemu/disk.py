@@ -112,7 +112,7 @@ def _seed_var(original, profile, work):
     return seeded
 
 
-def vm_dir(profile):
+def robot_dir(profile):
     return ROBOTS / profile['name']
 
 
@@ -122,7 +122,7 @@ def body_model(profile):
     The host bridge needs it to say what the inertial sensor measures as the body moves, and
     which of the neck board's touch keys is which pad on the head.
     Written to the emulator's directory as body.json; the values stay out of this repository."""
-    path = vm_dir(profile) / 'body.json'
+    path = robot_dir(profile) / 'body.json'
     try:
         if 'pads' in json.loads(path.read_text()):  # one written before it held the pads is written anew
             return path
@@ -147,7 +147,7 @@ def body_model(profile):
 def build(profile, force=False):
     if not image.ready(profile):
         raise SystemExit('No image yet: run ' + image.how_to_get(profile))
-    target = vm_dir(profile)
+    target = robot_dir(profile)
     disk_path = target / 'disk.img'
     if disk_path.exists() and not force:
         raise SystemExit(f'{disk_path} exists. It holds the virtual robot\'s state; '
@@ -234,12 +234,12 @@ def _copy_disk(source, target):
 def _snapshot(profile, name):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', name or ''):
         raise SystemExit('A snapshot name is letters, digits, dots, dashes and underscores.')
-    return vm_dir(profile) / 'snapshots' / f'{name}.img'
+    return robot_dir(profile) / 'snapshots' / f'{name}.img'
 
 
 def snapshot(profile, name, force=False):
     """Keep the disk as it is now under a name. The robot must be stopped."""
-    source, target = vm_dir(profile) / 'disk.img', _snapshot(profile, name)
+    source, target = robot_dir(profile) / 'disk.img', _snapshot(profile, name)
     if not source.exists():
         raise SystemExit(f"No disk yet: run scripts/build-disk {profile['name']}")
     if target.exists() and not force:
@@ -252,7 +252,7 @@ def snapshot(profile, name, force=False):
             shutil.copyfile(source.parent / f'{area}.img', kept)
         else:
             kept.unlink(missing_ok=True)
-    facts = json.loads((vm_dir(profile) / 'disk.json').read_text())  # among them, where the partitions are
+    facts = json.loads((robot_dir(profile) / 'disk.json').read_text())  # among them, where the partitions are
     target.with_suffix('.json').write_text(json.dumps(
         {'name': name, 'taken': time.strftime('%Y-%m-%d %H:%M:%S'), 'image': facts.get('image'),
          'disk': facts}, indent=2) + '\n')
@@ -268,15 +268,15 @@ def restore(profile, name):
         facts = json.loads(source.with_suffix('.json').read_text())['disk']
     except (OSError, ValueError, KeyError):
         raise SystemExit(f'Snapshot {name!r} has lost its description ({source.with_suffix(".json").name}).') from None
-    _copy_disk(source, vm_dir(profile) / 'disk.img')
+    _copy_disk(source, robot_dir(profile) / 'disk.img')
     for area in BOOT_AREAS:  # a snapshot without them was taken of a robot that never wrote any
-        kept, live = source.with_suffix(f'.{area}'), vm_dir(profile) / f'{area}.img'
+        kept, live = source.with_suffix(f'.{area}'), robot_dir(profile) / f'{area}.img'
         if kept.exists():
             shutil.copyfile(kept, live)
         else:
             live.unlink(missing_ok=True)
-    (vm_dir(profile) / 'body.json').unlink(missing_ok=True)  # derived from the disk's image
-    (vm_dir(profile) / 'disk.json').write_text(json.dumps(facts, indent=2) + '\n')
+    (robot_dir(profile) / 'body.json').unlink(missing_ok=True)  # derived from the disk's image
+    (robot_dir(profile) / 'disk.json').write_text(json.dumps(facts, indent=2) + '\n')
     return source
 
 
@@ -292,7 +292,7 @@ def forget(profile, name):
 def snapshots(profile):
     """[{name, taken, image, megabytes on the host}] of this virtual robot's snapshots."""
     found = []
-    for path in sorted((vm_dir(profile) / 'snapshots').glob('*.img')):
+    for path in sorted((robot_dir(profile) / 'snapshots').glob('*.img')):
         try:
             facts = json.loads(path.with_suffix('.json').read_text())
         except (OSError, ValueError):

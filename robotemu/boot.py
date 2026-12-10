@@ -32,7 +32,7 @@ ROOTS = {1: 'rootfsA', 2: 'rootfsB'}
 
 def areas(profile):
     """The two boot-area files of a virtual robot, made empty when it has none yet."""
-    paths = [disk.vm_dir(profile) / f'boot{number}.img' for number in (0, 1)]
+    paths = [disk.robot_dir(profile) / f'boot{number}.img' for number in (0, 1)]
     for path in paths:
         if not path.exists():
             with path.open('wb') as handle:
