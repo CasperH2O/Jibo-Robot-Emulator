@@ -32,6 +32,21 @@ This repository contains **no robot software**. You download a community OS imag
 backup of your own robot; see [docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md). It also ships
 no cloud: the virtual robot talks to whichever server its profile points at.
 
+## What it cannot do
+
+- **See.** It has no cameras: the robot tracks no face and takes no photo. A robot that was
+  never set up stays in its first-time setup, which needs a camera; give it keys for a cloud
+  instead ([docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md)).
+- **Join a Wi-Fi network.** Its radio is simulated and finds no network. It reaches the
+  internet through a wired port instead (`"internet": false` in a profile closes that).
+- **Hear with its whole microphone array.** Beam forming and echo cancelling are off in the
+  profiles: the emulated processors cannot keep up with them yet. It hears its wake word and
+  what is said to it without them.
+- **Be shared as a ready 5x1 robot.** A BE/5x1 robot in the emulator is a copy of a real
+  robot's backup, upgraded by that robot's own updater; its disk holds robot software and is
+  not for passing on. Everyone brings a backup of their own robot
+  ([docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md)).
+
 ## Quick start
 
 On x86-64 Linux or WSL2 (Ubuntu 24.04 is what it is built and tested on), with Python 3.11+,
