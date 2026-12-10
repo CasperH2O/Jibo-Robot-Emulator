@@ -2,6 +2,9 @@
 
 Boot Jibo's real robot software in an emulator, with a browser as its body.
 
+An independent community project, not affiliated with or endorsed by the owner of the Jibo
+trademark.
+
 The robot's actual OS image boots under QEMU with its own init, system manager, services and
 skill runtime. Only the hardware is replaced: motor boards, microphones, speaker, screen and
 touch become stubs that connect to a browser page. It has no cameras yet: the robot is blind.
@@ -16,12 +19,13 @@ lifted, touched and taken off its charger; its disk can be kept and put back; sk
 installed; and its own updater installs an OS update and restarts into it. The upgraded copy
 takes later updates as a robot does, from the 5x1 update server with the robot's own updater:
 brought to the latest 5x1 software that way, it is kept as a snapshot, a "golden master" that
-every test starts from ([docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md)). The Phoenix robot
-runs in real time on a laptop in its developer mode, with our own build of QEMU, and speaks
-without stuttering as long as the laptop has nothing else to do
-([docs/PERFORMANCE.md](docs/PERFORMANCE.md)); in mode `normal`, and on the upgraded copy,
-both are better at half speed. The microphone array's processing (beam forming, echo
-cancelling) is off in the profiles: at real time it does not keep up yet, and at half speed
+every test starts from ([docs/BRING-YOUR-OWN.md](docs/BRING-YOUR-OWN.md)). The Phoenix
+robot and the upgraded copy run at half speed (time scale 2), where the robot speaks, moves and
+listens without falling behind. With our own build of QEMU the Phoenix robot reaches real time
+(time scale 1) in its developer mode on a fast laptop that has nothing else to do, and does
+not hold it: there two runs in five of our check passed, and with the laptop in use its
+sentences were stretched in every boot ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)). The microphone array's processing (beam forming,
+echo cancelling) is off in the profiles: at real time it does not keep up yet, and at half speed
 nearly. [docs/DEVIATIONS.md](docs/DEVIATIONS.md) lists every difference from a real robot.
 
 This repository contains **no robot software**. You download a community OS image or bring a
@@ -117,13 +121,20 @@ on the 3D face and passes touches on the face back to it.
 
 Things to know:
 
-- **The robot runs in real time in the Phoenix profile, if you built our QEMU** (`qemu/build.sh`):
-  about 70% of its processor time is free at rest. Its speech synthesis keeps up with little to
-  spare: on a host that is busy with something else its sentences stretch and get pauses, and
-  in mode `normal`, with the main skill running, they take about one and a half times their
-  length. For a robot that must talk smoothly there or whatever else the host does, and with
-  the distribution's QEMU, set `"timescale": 2` in the profile (the robot's clock then runs slower than yours and
-  everything takes twice as long).
+- **The robot runs at half speed in the Phoenix profile** (`"timescale": 2`): its clock runs
+  half as fast as yours and everything takes twice as long. There it has room: nearly nine
+  tenths of its processor time is free at rest, and it speaks, moves and listens at once
+  without falling behind.
+  **Real time is `"timescale": 1`** in the profile, or `ROBOTEMU_TIMESCALE=1` for one start,
+  and needs our QEMU (`qemu/build.sh`) and a fast host with nothing else to do. About 70% of
+  the robot's processor time is then free at rest, and its speech synthesis keeps up with
+  little to spare. On our laptop (an Intel Core i7-1370P with DDR5 memory, under Windows 11
+  with WSL2) left alone, 50 of 125 two-minute runs of `smoke/realtime.py`
+  passed every check: the robot heard its wake word and spoke in all of them, but in one boot
+  in four its sentences were stretched, and commands to its motors were late in bursts. With
+  the laptop in use its sentences took a quarter longer in every boot, and in mode `normal`,
+  with the main skill running, they take about one and a half times their length
+  ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
   Emulated processors are several times slower than the robot's, and its software has to keep
   up with its own clock. All services are up three to four minutes after `start`; the very first boot of
   a new disk takes longer, because the robot checks and grows its filesystems.

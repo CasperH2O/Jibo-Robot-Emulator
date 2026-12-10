@@ -65,7 +65,8 @@ scripts/emu clone start
   characters cannot be told from ordinary text and is not searched for; the build says so.
 - The backup holds no bootloader settings, so the clone starts from its first root partition.
 - Without a `"timescale"` the clone's clock runs four times slower than yours. An OS from 2018
-  on can run at 1, as the Phoenix profile does; an earlier one cannot
+  on keeps up at 2, as in the Phoenix profile, and at 1 on a fast host with nothing else to
+  do; an earlier one does not keep up at 1
   ([DEVIATIONS.md](DEVIATIONS.md), Time).
 - A robot that was never set up shows its first-time set-up and stays there: set-up needs a
   camera, which the virtual robot lacks.

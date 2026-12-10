@@ -1,6 +1,6 @@
 {
   "name": "clone",
-  "description": "A clone of your own robot, from a partition backup set (scripts/import-backup clone <set>). It keeps the robot's mode, identity and state; \"strip_identity\": true gives it a made-up identity and no keys. Without a \"timescale\" the robot's clock runs four times slower than yours, which any OS keeps up with; an OS from 2018 on manages 1 (see the Phoenix profile).",
+  "description": "A clone of your own robot, from a partition backup set (scripts/import-backup clone <set>). It keeps the robot's mode, identity and state; \"strip_identity\": true gives it a made-up identity and no keys. Without a \"timescale\" the robot's clock runs four times slower than yours, which any OS keeps up with; an OS from 2018 on manages 2, as in the Phoenix profile, and 1 on a fast host with nothing else to do.",
   "image": {
     "kind": "backup-set",
     "id": "clone"

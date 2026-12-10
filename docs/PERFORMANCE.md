@@ -1,8 +1,10 @@
 # Performance: where the time goes, and how the robot got to real time
 
-The Phoenix profile runs the virtual robot in **real time** (`"timescale": 1`, see
-[ARCHITECTURE.md](ARCHITECTURE.md)); until 2026-11-17 it ran in slow motion at time scale 2, and at
-1 it was unusable. What made the difference is not the host and not the guest but QEMU, in two
+The virtual robot reaches **real time** (`"timescale": 1`, see
+[ARCHITECTURE.md](ARCHITECTURE.md)) on a fast host that has nothing else to do, and does not hold
+it; the Phoenix profile therefore has `"timescale": 2`, at which every check passes with room
+(see Real time is reached and not held, below). Until 2026-11-17 the robot ran in slow motion
+at time scale 2, and at 1 it was unusable. What made the difference is not the host and not the guest but QEMU, in two
 rounds: its global lock (2026-11-17, `qemu/patches/0001`), which brought the robot to real time
 at rest, and then the lock again, how QEMU finds its translated code, and its page size
 (2026-11-26, `qemu/patches/0002`), which brought the robot's speech to real time on a quiet
@@ -10,8 +12,11 @@ host. A third change (2026-12-02, `qemu/patches/0003`) is for one thread only, t
 array's processing. This file holds what was measured, what was changed, what turned out not
 to matter, and how to measure again. Add to it; do not rely on anyone's memory of it.
 
-All numbers are from one machine: a laptop with an Intel i7-1370P (20 threads) under Windows 11
-with WSL2, on mains power in "Best performance". QEMU 8.2.2, software emulation (TCG) with one
+All numbers are from one machine: a laptop with an Intel Core i7-1370P (six performance and
+eight efficiency cores, 20 threads, a 28 W processor) and 64 GB of DDR5 memory (two 32 GB
+SO-DIMMs running at 5200 MT/s), under Windows 11 with WSL2 (which is given half of the
+memory), on mains power in "Best performance". Another machine will give other numbers: what
+counts is how fast it runs two to three threads at once, and how much else it has to do. QEMU 8.2.2, software emulation (TCG) with one
 host thread per emulated processor, machine `vexpress-a15` (four processors), guest kernel
 3.10.104. "Idle" is the share of the robot's four processors that the robot itself counts idle,
 in developer mode with no skill running, over two intervals of 60 s, ten minutes after start-up.
@@ -34,8 +39,10 @@ are given.
 
 The results of `smoke/realtime.py` quoted in this file were measured with an earlier form of
 the check, in which the robot's sentence came before the swing instead of with it and motor
-time-outs were counted differently (see How to measure); they need a fresh run before they
-are quoted.
+time-outs were counted differently (see How to measure). For speech they hold; for the body
+they say more than was measured, because the earlier form looked at the motor boards once per
+animation, before they had anything to be late with. The runs with the check as it now is are
+under Real time is reached and not held, below.
 
 | Criterion | Time scale 1 | Time scale 2 |
 |---|---|---|
@@ -45,14 +52,76 @@ are quoted.
 | `smoke/fp-equal.py` | passes: the short way through floating-point arithmetic gives the same results and status flags as QEMU's own | not run |
 | No audio overruns at rest | met after the first round: none in the four quiet minutes after start-up. Second round: not measured apart; no xrun line at all in three of five runs of `smoke/realtime.py` | none in 100 s under load |
 | A third idle at rest | met: 66 to 75% | 73% |
-| Speaking, moving and listening at once (`smoke/realtime.py`, developer mode) | **met on a quiet host, with little to spare**: four of five runs in the evening passed every check: 64 to 67% idle, the sentence's median 1.88 to 1.96 s (2.0 s is allowed) with one pause, no xrun inside speech, no motor time-out, wake word heard 5 times in 5, every axis swings as animated. In the fifth run one round of ten went wrong (sentence 4.78 s with 12 pauses, xruns, motor time-outs in 3 of 10 samples). In the afternoon, the host slower, only the sentence's length failed: median 2.54 s. After the first round: not met, 20 to 32% idle, speech 2.1 to 2.4 times its length with 3 to 8 pauses, motor time-outs, audio overruns | met after the first round: 71 to 72% idle, speech 1.7 s with no pause, no xrun, no motor time-out, wake word heard 5 times in 5, every axis swings as animated |
+| Speaking, moving and listening at once (`smoke/realtime.py`, developer mode) | **met on a quiet host by the earlier form of the check, with little to spare** (the check as it now is: under Real time is reached and not held): four of five runs in the evening passed every check: 64 to 67% idle, the sentence's median 1.88 to 1.96 s (2.0 s is allowed) with one pause, no xrun inside speech, no motor time-out, wake word heard 5 times in 5, every axis swings as animated. In the fifth run one round of ten went wrong (sentence 4.78 s with 12 pauses, xruns, motor time-outs in 3 of 10 samples). In the afternoon, the host slower, only the sentence's length failed: median 2.54 s. After the first round: not met, 20 to 32% idle, speech 2.1 to 2.4 times its length with 3 to 8 pauses, motor time-outs, audio overruns | met after the first round: 71 to 72% idle, speech 1.7 s with no pause, no xrun, no motor time-out, wake word heard 5 times in 5, every axis swings as animated |
 | The same in mode `normal` with a browser | **not met** (2026-11-26, registered with a Phoenix server on this machine, a stand-in for the page attached from the boot on and drawing 49 frames a second). At rest with the main skill on the screen: 40% idle. `smoke/realtime.py`, two runs, the first of which starts first-contact: 22 and 26% idle; the sentence's median 2.56 and 2.38 s with one pause (the first two sentences of the first run 9.4 and 7.2 s); motor time-outs in 3 of 10 samples and in none; 9 and 13 xrun lines, in the second run among them a kind the check does not allow; wake word heard 5 times in 5 both times; every axis swings. Run again on 2026-12-01 with the same outcome: 20 and 26% idle, the sentence's median 2.76 and 2.44 s, motor time-outs in 3 of 10 samples and in none, wake word 5 times in 5; what stretches the speech is under Mode `normal` below | not run |
 | Speech enhancement back on (bonus) | **not met, and much closer** (2026-12-02, with the third patch). Its thread does not fit in a processor, as the 85% measured on 2026-11-26 seemed to say: it was working without a break and still falling behind, and needed 1.3 to 1.45 processors. With the third patch it needs about one. At rest the audio service then logs an overrun or underrun about once a second instead of 17 times, and `smoke/realtime.py` gives 38% idle, 313 xrun lines (3,464 before), the sentence's median 2.28 s, and the wake word heard 5 times in 5 (0 in 5 before). See The third round below | **nearly met** with the third patch: its thread takes 48 to 49% of a processor (72% without), and `smoke/realtime.py` passed every check in two runs of three on the Phoenix robot and in two of three on the upgraded copy: 64 to 68% idle, the sentence 1.68 to 1.72 s with no pause, wake word heard every time. The two runs that failed had 2 and 5 xrun lines, an overrun among them. Without the patch the one run made had 9 xrun lines, and 60% idle |
 
-So at time scale 1 the robot is usable for everything, speaking included, **as long as the
-host has nothing else to do**: speech has about a tenth to spare, and the host's own speed
-varies by more than that. Time scale 2 has a large margin (71% idle under the same load after
+So, by the earlier form of the check, time scale 1 looked usable for everything, speaking
+included, as long as the host had nothing else to do: speech had about a tenth to spare, and
+the host's own speed varies by more than that. The check as it now is shows that real time is
+reached and not held, even on a host left alone (next section). Time scale 2 has a large margin (71% idle under the same load after
 the first round, against 7% in mode `normal` before this work) and everything works.
+
+### Real time is reached and not held
+
+`smoke/realtime.py` as it now is (the sentence spoken during the swing, the motor boards
+looked at during every animation), on the Phoenix robot in developer mode. Thirteen boots in
+one night (2026-12-09), the laptop left alone with its screen off, each boot checked with
+`smoke/p1-services.py` first and stopped cleanly:
+
+| | Time scale 1 | Time scale 2 |
+|---|---|---|
+| Runs that passed every check | 50 of 125 | 4 of 4 |
+| The sentence (1.7 s with time to spare, 2.0 s allowed), median per run | 1.80 to 2.06 s in nine boots; 1.94 to 2.36 s in three | 1.66 s |
+| The wake word | heard every time it was sent, in every run | heard every time |
+| Runs with a motor command time-out (the animation then moves the axes part of the way) | 57, in bursts, in boots that speak fast too | none |
+| Idle while speaking, moving and listening | 59 to 68% | 82% |
+| Idle at rest | 68 to 72% | 88% |
+| Every service up | 200 to 230 s after the start | 213 s |
+
+What the runs say:
+
+- **No build of QEMU is to blame.** Four were compared, named with `ROBOTEMU_QEMU`: the three
+  patches of before `qemu/patches/0004`, and the four patches compiled for this host's
+  processor, for x86-64-v2 (what `qemu/build.sh` makes) and for x86-64-v3. Each had fast boots
+  and slow ones; x86-64-v2 costs nothing that can be measured.
+- **A boot is fast or slow as a whole.** Three boots of twelve spoke a tenth to a quarter
+  slower from their first run to their last, one of them for 80 minutes, with three different
+  builds. In that one the host's clocks and load were those of the fast boots, it started in
+  the usual time and idled as the others did; what made it slow is not known.
+- **The motor time-outs come and go within a boot**, with every build: one run in its first
+  forty minutes and eight in the next forty, in a boot whose speech was fast throughout.
+- **Time scale 2 passes with room**, which is why it is the Phoenix profile's setting.
+
+**What the host is doing matters more than anything in QEMU.** The afternoon after
+(2026-12-10), with the laptop in use (a browser, terminals), four boots of four were slow:
+the sentence 2.2 to 2.5 s, every service up after 230 to 260 s. Measured on one of them
+against a fast boot of that morning:
+
+- The same work, done slower: over 28 s with six sentences QEMU's counters are the same
+  (block lookups 0.96 of the fast boot's, refills of its TLB 1.01, floating-point operations
+  0.93), and its processors' threads ran 1.10 times as long for it. The profile
+  (`tools/hostprof.py`) has the same shape to within a point: translated code 38%, block
+  lookup 27%, address translation 10%, floating point 10%.
+- This processor (a laptop's, with a 28 W power limit) gives each thread less when more of
+  it is busy: with no robot running, a
+  fixed loop takes 124 ms alone, 137 ms with four at once and 219 ms with six. QEMU keeps two
+  to two and a half cores busy and stands at that edge, so whatever else the laptop does comes
+  out of the robot's speed. That afternoon the busy performance cores ran at 166 to 179% of
+  their nominal clock, against 209% in the night, and the sentence was longer by that ratio.
+- Without effect on the slow boot: allowing QEMU's threads on some processors only (under
+  WSL2 the processor numbers say nothing about performance or efficiency cores; the sentence
+  took 2.22 s on processors 0-11 and 2.20 s on 12-19), starting the speech service again,
+  and having all code translated anew.
+
+Found on the way, and not tied to a slow boot: under WSL2, address translation costs up to
+four times as much in some regions of memory as in others. A read that misses the TLB (one
+word per 4 KB page over 64 MB) takes 21 to 27 ns in some regions and 50 to 108 ns in others,
+and a region keeps its cost; reads within a few pages take 4 ns everywhere. Windows maps the
+WSL machine in 4 KB pages, so huge pages change nothing there. Timed from inside QEMU, the
+robot's RAM took 14 to 21 ns per read in every region and the buffer of translated code 21 to
+71 ns. QEMU is a program that pays for this; whether the memory a boot is given can make that
+boot slow has not been shown.
 
 ### Speech at time scale 1
 
@@ -391,7 +460,7 @@ before its reads were enlarged.
 
 | Change | Effect |
 |---|---|
-| Time scale (kernel patch) | Makes the robot correct at any speed; now 1 in the Phoenix profile |
+| Time scale (kernel patch) | Makes the robot correct at any speed; 2 in the Phoenix profile, 1 on a fast host with nothing else to do |
 | Four processors instead of two (the device tree described two) | Twice the room |
 | Loopback sound cards without their own controls (the microphones ran 25% fast) | Capture overruns from six a second to none |
 | Speech enhancement off in the profile | Its thread from 64% to 2% of a core |

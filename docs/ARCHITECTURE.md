@@ -88,22 +88,22 @@ robot cannot see or scan QR codes. Docker packaging is left out for now.
 ## Hardware boundaries
 
 Each row replaces one piece of hardware at the lowest practical boundary, so the robot's own
-service code keeps running unchanged. "Works" means the phase's gate check passes with it.
+service code keeps running unchanged. "Works" means a check in `smoke/` passes with it, named in the row where one check covers it.
 
 | Hardware | Guest sees | Stand-in | Browser side | Status |
 |---|---|---|---|---|
 | 3 motor boards on 2 serial ports | `/dev/ttyTHS0`, `/dev/ttyTHS1` (links to the machine's serial ports); `/dev/ttyTHS2`, which nothing is wired to | `bridge/boards.py` on the host: motor model with indexing, light ring, a battery that runs down and charges, its charger, the head's touch pads; the boards' supply and boot lines, and their chip's bootloader, which takes a firmware (`bridge/board_bootloader.py`) | Joint angles and light ring; buttons for the head pads; a charge slider, "on its charger" and "battery in the robot" | Works: `smoke/p1-services.py`, `smoke/handling.py` |
 | Inertial sensor (SPI) | `/dev/spidev1.0` | `kernel/stubs/vhw-board.c` models the chip's registers; the bridge sets what it measures and how fast it turns from the body's pose and from where the whole robot is (`bridge/imu.py`), through the guest agent | Sliders to tip and turn the whole robot; buttons to lift and drop it | Works: the body service reports the turning, the tipping (with its lockout) and the fall (`smoke/handling.py`) |
-| Temperatures, fan, backlight, GPIO | The robot's own sysfs paths | `kernel/stubs/vhw-board.c`: fixed values, remembered settings (the backlight's value is remembered and has no effect); the lines that power the motor boards and select their bootloader are passed to the emulated boards | none | Works (P1) |
-| Watchdog | `/dev/watchdog` | The kernel's software watchdog | none | Works (P1) |
-| Microphone array | Sound card `ADC` | Loopback card with the real card's name; the bridge plays into its other end all the time with the robot's `aplay`: a faint noise, as a microphone in a room gives, and on it the sound clients send (`bridge/audio.py`) | Hold-to-talk | Works (P3): the robot recognises its wake word in sound sent this way |
-| Speaker | Sound card `TLV320DAC3100` | The same, reversed, with the robot's `arecord` | Played when the robot pauses | Works (P3): the robot's voice is intelligible |
-| Screen | The generic mode-setting interface, 1280×720 | `kernel/stubs/vhw-display.c`, which says where in guest memory the picture is (its file `scanout`, all zero while there is no picture and again once the controller is switched off); the host reads the picture from there (`bridge/screen.py`). Vertical blanking is a timer, 60 times a second, that runs only while something waits for it: a program that waits for it is held until the next tick | The real picture | Works (P2) |
+| Temperatures, fan, backlight, GPIO | The robot's own sysfs paths | `kernel/stubs/vhw-board.c`: fixed values, remembered settings (the backlight's value is remembered and has no effect); the lines that power the motor boards and select their bootloader are passed to the emulated boards | none | Works: `smoke/p1-services.py` |
+| Watchdog | `/dev/watchdog` | The kernel's software watchdog | none | Works: `smoke/p1-services.py` |
+| Microphone array | Sound card `ADC` | Loopback card with the real card's name; the bridge plays into its other end all the time with the robot's `aplay`: a faint noise, as a microphone in a room gives, and on it the sound clients send (`bridge/audio.py`) | Hold-to-talk | Works: the robot recognises its wake word in sound sent this way (`smoke/p3-body.py`) |
+| Speaker | Sound card `TLV320DAC3100` | The same, reversed, with the robot's `arecord` | Played when the robot pauses | Works: the robot's voice is intelligible (`smoke/p3-body.py`) |
+| Screen | The generic mode-setting interface, 1280×720 | `kernel/stubs/vhw-display.c`, which says where in guest memory the picture is (its file `scanout`, all zero while there is no picture and again once the controller is switched off); the host reads the picture from there (`bridge/screen.py`). Vertical blanking is a timer, 60 times a second, that runs only while something waits for it: a program that waits for it is held until the next tick | The real picture | Works: `smoke/p2-screen.py` |
 | GPU (OpenGL) | `libosmesa.so` next to the skill runtime | Mesa's software renderer, built by `gl/build.sh`, when no browser is showing the robot | The skill's WebGL calls are carried out in the browser (`web/gl.js`) | Works: the eye at 5 to 10 frames a second in the browser; one frame every few seconds in the robot alone |
 | Touch panel, its stylus input, power button | `/dev/input/event1`, `event2`, `event0` through uinput, with a robot's names, identifiers, keys, axes and ranges | Guest agent reports a finger as the panel does: in the portrait panel's own coordinates, about every 9 ms while it moves, not at all while it rests | Clicks and drags on the picture; a button | Works: the robot's own touch driver puts the pointer within a pixel and a half of the finger, and a skill's page is clicked there (`smoke/touch.py`) |
 | 2 cameras + GPU image pipeline | Nothing | None: perception runs without cameras | none | Set aside: the image pipeline is robot code that needs the graphics processor |
 | Wi-Fi | `wlan0`, a simulated radio of the kernel's with nothing in range, for the robot's own `wpa_supplicant`; the network itself is `eth0` on QEMU's user network | none | none | Works: an early OS, whose system manager needs it, starts its services |
-| Bootloader, two root partitions | Direct kernel boot; the eMMC chip's boot areas `/dev/mmcblk0boot0` and `boot1` as virtio disks | The launcher does the bootloader's part at each start (`robotemu/boot.py`): it reads the settings the robot keeps in the second boot area, counts the start as a robot's bootloader does, switches to the other root partition when an OS on trial has passed its limit, saves the settings, and starts from the root partition they name. When the robot restarts itself, the bridge has the launcher start it again | none | Works (P6): the robot's own updater installs on the other root partition and the robot restarts into it (`smoke/p6-update.py`) |
+| Bootloader, two root partitions | Direct kernel boot; the eMMC chip's boot areas `/dev/mmcblk0boot0` and `boot1` as virtio disks | The launcher does the bootloader's part at each start (`robotemu/boot.py`): it reads the settings the robot keeps in the second boot area, counts the start as a robot's bootloader does, switches to the other root partition when an OS on trial has passed its limit, saves the settings, and starts from the root partition they name. When the robot restarts itself, the bridge has the launcher start it again | none | Works: the robot's own updater installs on the other root partition and the robot restarts into it (`smoke/p6-update.py`) |
 | Cloud | Its usual host names, over TLS | None in this repository. When a profile maps the names to servers of yours, a gateway in the bridge (`bridge/cloud.py`) carries the connections there | none | Works: the robot's services reach a local Phoenix and the main skill shows the eye |
 
 ## The pieces we own
@@ -120,7 +120,7 @@ service code keeps running unchanged. "Works" means the phase's gate check passe
 | Configuration overrides | `robotemu/overrides.py` | The few settings an emulator must change and the files it must add, computed from the emulator's disk at each start |
 | Bridge | `bridge/` | On the host: the robot's restart when it asks for one, emulated motor boards, the inertial sensor's reading, sound, screen, touch, the browser's API, command execution in the guest, and the gateway to the profile's cloud. One log for all of it (`bridge/log.py`: a time stamp on each line, on standard output, which the launcher writes to `bridge.log`); a failure that keeps coming back is logged the first time and then once every ten minutes, with a count |
 | Cloud settings | `robotemu/cloud.py` | From the profile's `cloud` section: the gateway's certificate authority, the robot's trust files with it appended, the hosts file and keys for the robot's own state |
-| Gate checks | `smoke/` | One scripted check per phase |
+| Checks | `smoke/` | Scripted checks of a running robot, and those that need none (`smoke/without-robot.py`) |
 
 ### Time scale
 
@@ -132,9 +132,10 @@ machine's counter, sixteen at time scale 1, and only those values divide them. T
 refuses any other value with a message and then does not scale time; the launcher refuses
 one in a profile or in `ROBOTEMU_TIMESCALE` before it starts anything.
 The bridge keeps the emulated hardware on the same slowed clock. The default is 4; the
-Phoenix profile uses 1, real time, which works with our own build of QEMU and with the audio
+Phoenix profile uses 2. Real time, 1, is reached with our own build of QEMU and with the audio
 service's speech enhancement off (`"audio": {"speech_enhancement": false}` in the profile; see
-[DEVIATIONS.md](DEVIATIONS.md)). At real time the robot's processors are about 70% idle at rest
+[DEVIATIONS.md](DEVIATIONS.md)) on a fast host that has nothing else to do, and is not held
+there. At real time the robot's processors are about 70% idle at rest
 with our QEMU, and a fifth idle with the distribution's. [PERFORMANCE.md](PERFORMANCE.md) says why.
 
 ### Guest agent protocol

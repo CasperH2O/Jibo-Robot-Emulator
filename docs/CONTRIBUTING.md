@@ -10,7 +10,8 @@ This repository is meant to be public, so everything in it must be publishable.
 - **Nothing obtained privately goes in:** not in code, comments, docs or commit messages.
 - **No robot software in the repository:** no binaries, images, configuration files copied
   from a robot, voices, artwork or skills. Scripts fetch or read them on the developer's
-  machine.
+  machine. The one exception is a screenshot of the emulator's page for the documents
+  (`docs/img/`), which may show what the robot draws on its screen.
 - **Record where protocol facts come from** in [PROVENANCE.md](PROVENANCE.md), one line per
   fact, when you add code that depends on one.
 - **No secrets, no personal state:** keys, credentials, robot identities and photos stay under
@@ -45,7 +46,7 @@ commit. Where knowledge came from it cannot check: that stays with you.
   `p3-body`, `realtime` and (in mode `normal`) `p2-forwarding`.
 - A change gets a code review before it is called done, by a reviewer who was not given the
   author's view of it. Every finding is checked against the code before it is acted on. The
-  checks and the gates' results do not replace the review.
+  checks' results do not replace the review.
 - Commit subjects start with an area: `docs:`, `kernel:`, `setup:`, `bridge:`, `fix:`.
 - A change that makes the emulator differ from a real robot adds a line to
   [DEVIATIONS.md](DEVIATIONS.md) in the same commit.

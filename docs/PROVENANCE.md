@@ -18,6 +18,7 @@ wherever they turn up. That is all it knows to mask: read its output before you 
 | The disk is 30,777,344 sectors (15,388,672 KiB). Its partitions follow each other from sector 34 to the last sector before the table's copy: 2,048,000 sectors for each root slot, 102,400 recovery, 4,096,000 services, 1,024,000 var, 21,458,877 skills | `robotemu/disk.py` | Robot: `/proc/partitions`, and `start` and `size` of each partition under `/sys/block/mmcblk0` |
 | The kernel's command line: `console=ttyS0,115200 root=/dev/mmcblk0p<n> rw rootwait vt.global_cursor_default=0 net.ifnames=0` | `robotemu/emulator.py` | Robot: `/proc/cmdline`, and `set_bootargs` in the bootloader's settings |
 | Both root slots hold a filesystem after flashing | `robotemu/disk.py` | Image: `/etc/first_boot_resize` in the var partition image resizes the filesystem on both |
+| Four processors and 2 GB of memory | `robotemu/emulator.py` | Robot: the processors in `/proc/cpuinfo` and `MemTotal` in `/proc/meminfo`, both printed by `tools/robot-collect.sh` |
 | Kernel version 3.10.104; tick rate 1000 with high-resolution timers | `kernel/` | Image: version string inside `/boot/jibo.fit`, `/lib/modules/3.10.104`, and the configuration embedded in that kernel |
 | `/var/jibo/mode.json` gates the registry, X and the system manager | profiles | Image: `/etc/init.d/S69start-X11`, `S75jibo-service-registry`, `S78jibo-system-manager`, `/usr/bin/jibo-getmode` |
 | `/var/jibo/identity.json` holds `serial_number`, `name`, `cpuid`, `wifi_mac` | `robotemu/disk.py` | Robot: field names of the file |
