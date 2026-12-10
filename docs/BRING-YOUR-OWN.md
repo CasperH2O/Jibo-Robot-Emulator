@@ -27,7 +27,7 @@ A profile is a file `profiles/<name>.json`; every script takes that name. Its se
 | `"mode"` | The robot's mode on a newly built disk: `int-developer`, `developer`, `normal` or `oobe` | required for a downloaded image; a backup keeps the robot's own |
 | `"identity"` | Values of your own for the made-up identity: `serial_number`, `name`, `cpuid`, `wifi_mac` | `VM0000000001`, `robot-emu-<name>`, and so on |
 | `"strip_identity"` | For a backup: `true` gives the made-up identity and host name instead of the robot's own, removes its keys for a cloud and the Wi-Fi networks it knows, and checks that nothing else on the partition still names the robot (see below) | the clone is the robot it was copied from |
-| `"internet"` | `true` gives the robot a way out to the internet through its wired port | it reaches this machine and nothing else |
+| `"internet"` | `false` keeps the robot from the internet: it reaches this machine and nothing else | the robot reaches the internet through its wired port |
 | `"timescale"` | How many times slower than yours the robot's clock runs: 1, 2, 4, 8 or 16; 1 is real time ([DEVIATIONS.md](DEVIATIONS.md), Time). `ROBOTEMU_TIMESCALE` in the environment overrides it while it is set, with the same values | 4 |
 | `"audio": {"speech_enhancement": false}` | Turns off the microphone array's processing, which the emulated processors cannot keep up with at time scale 1; at 2 they nearly can ([DEVIATIONS.md](DEVIATIONS.md), Configuration) | on, as on a robot |
 | `"screen": {"forward_gl": false}` | The robot draws a skill's 3D graphics itself, whether or not a browser shows it ([DEVIATIONS.md](DEVIATIONS.md), Skill runtime) | a browser showing the robot draws them |
@@ -74,12 +74,12 @@ scripts/emu clone start
   With the same image `"id"` they are built from the same backup, which is never changed;
   each has its own disk. `profiles/be.json` is such a copy, for the upgrade of a robot that
   was never set up to BE/5x1.
-- A clone reaches the host and nothing else. `"internet": true` in its profile gives it a way
-  out, as a robot has through its Wi-Fi ([DEVIATIONS.md](DEVIATIONS.md), Machine and kernel).
-  Give it a made-up identity first (`"strip_identity": true`) unless the robot itself is
-  switched off for good: what a clone tells a server, it tells it as that robot. Without
-  `"internet": true` the way out is kept closed by giving the robot no default route: a
-  setting inside the robot, not a wall. Do not rely on it to contain an image you do not trust.
+- A clone reaches the internet, as a robot does through its Wi-Fi
+  ([DEVIATIONS.md](DEVIATIONS.md), Machine and kernel). What a clone tells a server, it tells it
+  as the robot it was copied from: give it a made-up identity (`"strip_identity": true`) unless
+  that robot is switched off for good. `"internet": false` in its profile keeps the way out
+  closed by giving the robot no default route: a setting inside the robot, not a wall. Do not
+  rely on it to contain an image you do not trust.
 - The upgrade to BE/5x1 that its community describes for a robot that was never set up can be
   done on such a copy: start it in the developer mode the upgrade asks for, and run the
   community's commands in it (`scripts/emu be shell`). The robot's own updater then restarts

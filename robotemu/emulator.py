@@ -221,7 +221,7 @@ class Emulator:
         append = (f'console=ttyAMA0,115200 root=/dev/mmcblk0p{root} rw rootwait '
                   'vt.global_cursor_default=0 net.ifnames=0 vhw.shell=ttyAMA3 '
                   f'vhw.agent=1 vhw.timescale={self.timescale} {SOUND} {WIFI}')
-        if self.profile.get('internet'):
+        if self.profile.get('internet', True):
             # A robot's way to the internet is the Wi-Fi network it has joined. The virtual
             # robot's radio has none in range: its wired port gets the default route instead.
             append += f' vhw.gateway={HOST_ADDRESS}'
