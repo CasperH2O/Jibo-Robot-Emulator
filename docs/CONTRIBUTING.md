@@ -41,7 +41,7 @@ commit. Where knowledge came from it cannot check: that stays with you.
   `board-flash`, `disk-copy`) and `scripts/publication-check`, shows what any of them skipped,
   and gives up on one that has not ended after 120 s. It needs a git checkout, with `git`,
   `bash` and `openssl` (and `node` for the page scripts, which it otherwise skips and says so).
-  Run it before every commit. The checks that take a profile need a robot's image and are run
+  Run it before every commit. [CHECKS.md](CHECKS.md) lists every check. The checks that take a profile need a robot's image and are run
   by hand: after a change to `bridge/`, `vhw/`, `kernel/` or `qemu/`, at least `p1-services`,
   `p3-body`, `realtime` and (in mode `normal`) `p2-forwarding`.
 - A change gets a code review before it is called done, by a reviewer who was not given the

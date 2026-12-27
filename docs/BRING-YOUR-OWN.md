@@ -39,7 +39,8 @@ changes the mode of a disk that exists, from then on.
 
 ## A clone of your own robot
 
-A backup set, as the community's backup tools write one, is a `backup-set.json` and one image
+A backup set, as the [Jibo DFU Mod Toolkit](https://github.com/Paskooter/Jibo-DFU-Mod-Toolkit)
+writes one (*Back up every partition*), is a `backup-set.json` and one image
 per partition of the robot. The `clone` profile builds a virtual robot from it:
 
 ```sh
@@ -81,7 +82,7 @@ scripts/emu clone start
   closed by giving the robot no default route: a setting inside the robot, not a wall. Do not
   rely on it to contain an image you do not trust.
 - The upgrade to BE/5x1 that its community describes for a robot that was never set up can be
-  done on such a copy: start it in the developer mode the upgrade asks for, and run the
+  done on such a copy, step by step in the [README](../README.md#5x1): start it in the developer mode the upgrade asks for, and run the
   community's commands in it (`scripts/emu be shell`). The robot's own updater then restarts
   the copy three times; about half an hour at time scale 2. Take a snapshot first
   (`scripts/emu be snapshot factory`): an update that fails cannot be tried again in a
@@ -145,7 +146,8 @@ and start the emulator.
   unpacks pinned `.deb` files of that release with `dpkg-deb`, and `qemu/build.sh` links
   against that release's libraries.
 - Python 3.11 or newer, `curl`, `patch`, `openssl` (for a profile that maps cloud host names),
-  `e2fsprogs` (`debugfs`, `e2fsck`), `sgdisk`. `scripts/setup --check` lists what is missing.
+  `e2fsprogs` (`debugfs`, `e2fsck`), `sgdisk` (package `gdisk`), and `bc` and `perl` for
+  `kernel/build.sh`. `scripts/setup --check` lists which of these tools are missing.
 - For `qemu/build.sh` also these packages of the system: `zlib1g`, `libpixman-1-0`, `libffi8`,
   `libpcre2-8-0`, and `/usr/bin/python3`. It stops and names what is missing. The binary is
   compiled for a fixed processor, x86-64-v2, so that it runs on any x86-64 host of the last

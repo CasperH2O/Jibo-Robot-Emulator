@@ -6,7 +6,6 @@ Current architecture.
 flowchart LR
   subgraph browser["Browser"]
     page["Built-in page: screen, joints, LEDs, controls and audio"]
-    body3d["Optional jibo-web-sim: 3D body, screen and face touch"]
     gl["Draws skill WebGL graphics"]
   end
 
@@ -41,9 +40,9 @@ The same picture as text:
 ```
  Browser
  ┌──────────────────────────────────────────────────────────────┐
- │ Built-in page                     Optional: jibo-web-sim     │
- │ • Screen, joint angles, LEDs      • 3D body and LED ring     │
- │ • Touch, head pads, power         • Screen on face; touch    │
+ │ Built-in page                                                │
+ │ • Screen, joint angles, LEDs                                 │
+ │ • Touch, head pads, power                                    │
  │ • Microphone and speaker                                     │
  │ Browser draws skill WebGL graphics when connected.           │
  └─────────────────────────────┬────────────────────────────────┘
