@@ -1,91 +1,91 @@
 [
   {
     "name": "libaio1t64_0.3.113-6build1.1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/liba/libaio/libaio1t64_0.3.113-6build1.1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libaio1t64_0.3.113-6build1.1_amd64.deb",
     "sha256": "433212b33e26d424605c01cec1de33b63f2cc12870987b4cb7b3625baba66a19",
     "kind": "deb"
   },
   {
     "name": "libdaxctl1_77-2ubuntu2_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/n/ndctl/libdaxctl1_77-2ubuntu2_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libdaxctl1_77-2ubuntu2_amd64.deb",
     "sha256": "c6629b49c79343fb11ae404aeaa3156f051168da6c6d3d9d8d516acd94705061",
     "kind": "deb"
   },
   {
     "name": "libfdt1_1.7.0-2build1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/d/device-tree-compiler/libfdt1_1.7.0-2build1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libfdt1_1.7.0-2build1_amd64.deb",
     "sha256": "274d20dfab9d6b216b5de85446a93f6ce5b2cd82c847b8dfdc508577f76eb96a",
     "kind": "deb"
   },
   {
     "name": "libibverbs1_50.0-2ubuntu0.2_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/r/rdma-core/libibverbs1_50.0-2ubuntu0.2_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libibverbs1_50.0-2ubuntu0.2_amd64.deb",
     "sha256": "8489558105ee1d1c65ae6e0f1bac0e9b15f314a68f106ee9a63c89821242bd8e",
     "kind": "deb"
   },
   {
     "name": "libndctl6_77-2ubuntu2_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/n/ndctl/libndctl6_77-2ubuntu2_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libndctl6_77-2ubuntu2_amd64.deb",
     "sha256": "4eab53588a8fa9e3192635e118c2d91bc069cde46a4a3785c77a0bb1ae001d02",
     "kind": "deb"
   },
   {
     "name": "libnl-3-200_3.7.0-0.3build1.1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/libn/libnl3/libnl-3-200_3.7.0-0.3build1.1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libnl-3-200_3.7.0-0.3build1.1_amd64.deb",
     "sha256": "15b3f61db753dc3db6f62f4259f8b822299343e500886776486612a13a2ed247",
     "kind": "deb"
   },
   {
     "name": "libnl-route-3-200_3.7.0-0.3build1.1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/libn/libnl3/libnl-route-3-200_3.7.0-0.3build1.1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libnl-route-3-200_3.7.0-0.3build1.1_amd64.deb",
     "sha256": "c9dbd29cb7fdcf1a0587726cbc5432a7d3e81242108dfcfa2dd6716c44c74d4d",
     "kind": "deb"
   },
   {
     "name": "libpmem1_1.13.1-1.1ubuntu2_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pmdk/libpmem1_1.13.1-1.1ubuntu2_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libpmem1_1.13.1-1.1ubuntu2_amd64.deb",
     "sha256": "8f1be1cc834a98f0cf5c0950153f7f939a0c2c92095e98cd7bb40c752c545c1b",
     "kind": "deb"
   },
   {
     "name": "librdmacm1t64_50.0-2ubuntu0.2_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/r/rdma-core/librdmacm1t64_50.0-2ubuntu0.2_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/librdmacm1t64_50.0-2ubuntu0.2_amd64.deb",
     "sha256": "7b7cc2fa16564bf301751b43d05d16f0846288b080d9a25a92a691d0df33fc68",
     "kind": "deb"
   },
   {
     "name": "libslirp0_4.7.0-1ubuntu3.1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libslirp/libslirp0_4.7.0-1ubuntu3.1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libslirp0_4.7.0-1ubuntu3.1_amd64.deb",
     "sha256": "4efa2d1c509de4d10fe965e86a3d864bf542996caf476d9111fd882c73857164",
     "kind": "deb"
   },
   {
     "name": "liburing2_2.5-1build1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/libu/liburing/liburing2_2.5-1build1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/liburing2_2.5-1build1_amd64.deb",
     "sha256": "c2aef62accee92a06263c3ad4ef46132c13e409b54296c44792a20491830a7b0",
     "kind": "deb"
   },
   {
     "name": "make_4.3-4.1build2_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/m/make-dfsg/make_4.3-4.1build2_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/make_4.3-4.1build2_amd64.deb",
     "sha256": "1fe6a815b56c7b6e9ce4086a363f09444bbd0a0d30e230c453d0b78e44b57a99",
     "kind": "deb"
   },
   {
     "name": "qemu-system-arm_8.2.2+ds-0ubuntu1.18_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/q/qemu/qemu-system-arm_8.2.2%2bds-0ubuntu1.18_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/qemu-system-arm_8.2.2%2bds-0ubuntu1.18_amd64.deb",
     "sha256": "06184a21b9c8dc573ab6d255e9826cc4732df90e56bd65c52e92ad640af4d60a",
     "kind": "deb"
   },
   {
     "name": "qemu-system-common_8.2.2+ds-0ubuntu1.18_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/q/qemu/qemu-system-common_8.2.2%2bds-0ubuntu1.18_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/qemu-system-common_8.2.2%2bds-0ubuntu1.18_amd64.deb",
     "sha256": "0a0b744f31e87d72dd0465436b8dfbb1ef9f574ecd0d5a2e9dd8c5cb7d0fef1f",
     "kind": "deb"
   },
   {
     "name": "qemu-system-data_8.2.2+ds-0ubuntu1.18_all.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/q/qemu/qemu-system-data_8.2.2%2bds-0ubuntu1.18_all.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/qemu-system-data_8.2.2%2bds-0ubuntu1.18_all.deb",
     "sha256": "a14b88d864859bd61c8a3274971da4ecb7da6cec15be6c265d0d411f783d5f2e",
     "kind": "deb"
   },
@@ -139,91 +139,91 @@
   },
   {
     "name": "ninja-build_1.11.1-2_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/universe/n/ninja-build/ninja-build_1.11.1-2_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/ninja-build_1.11.1-2_amd64.deb",
     "sha256": "6a17f76a0f75586f1292f6c61a9b07fd0dec963baf6a102b17673f601c6b323a",
     "kind": "qemu-build"
   },
   {
     "name": "pkgconf-bin_1.8.1-2build1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pkgconf/pkgconf-bin_1.8.1-2build1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/pkgconf-bin_1.8.1-2build1_amd64.deb",
     "sha256": "7a812f05ee1610154b433e2ad54f6e4163fcbb306b9fb31afe959afb2e5e1545",
     "kind": "qemu-build"
   },
   {
     "name": "libpkgconf3_1.8.1-2build1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pkgconf/libpkgconf3_1.8.1-2build1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libpkgconf3_1.8.1-2build1_amd64.deb",
     "sha256": "fc3a57e8f931ec06cb7c51acc56878f1fec247ff02a7adcab26905c2faeb2792",
     "kind": "qemu-build"
   },
   {
     "name": "libglib2.0-dev_2.80.0-6ubuntu3.10_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glib2.0/libglib2.0-dev_2.80.0-6ubuntu3.10_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libglib2.0-dev_2.80.0-6ubuntu3.10_amd64.deb",
     "sha256": "6d1d88d68192256603c0de05d084b8ef06ed9b16753215ec2c1ef9ef5fa15014",
     "kind": "qemu-build"
   },
   {
     "name": "libglib2.0-0t64_2.80.0-6ubuntu3.10_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glib2.0/libglib2.0-0t64_2.80.0-6ubuntu3.10_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libglib2.0-0t64_2.80.0-6ubuntu3.10_amd64.deb",
     "sha256": "ff1b650f655b36dfe202fdbae6bb02b363c7257b6dd23e4f95ab61f716190df3",
     "kind": "qemu-build"
   },
   {
     "name": "libpcre2-dev_10.42-4ubuntu2.2_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pcre2/libpcre2-dev_10.42-4ubuntu2.2_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libpcre2-dev_10.42-4ubuntu2.2_amd64.deb",
     "sha256": "572714fe3fbe1b49ffb4c5a483223c663a51948e0d8590add1620917326f3d21",
     "kind": "qemu-build"
   },
   {
     "name": "libffi-dev_3.4.6-1build1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/libf/libffi/libffi-dev_3.4.6-1build1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libffi-dev_3.4.6-1build1_amd64.deb",
     "sha256": "7009959b8a3b77206325026917fb45150ac81bf6139468abc0841d5a29c8619d",
     "kind": "qemu-build"
   },
   {
     "name": "zlib1g-dev_1.3.dfsg-3.1ubuntu2.3_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/z/zlib/zlib1g-dev_1.3.dfsg-3.1ubuntu2.3_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/zlib1g-dev_1.3.dfsg-3.1ubuntu2.3_amd64.deb",
     "sha256": "419902a649e1078f24596cdf31ced9c839519828790f59888056fcdcd58e8a28",
     "kind": "qemu-build"
   },
   {
     "name": "libslirp-dev_4.7.0-1ubuntu3.1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libslirp/libslirp-dev_4.7.0-1ubuntu3.1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libslirp-dev_4.7.0-1ubuntu3.1_amd64.deb",
     "sha256": "5e499e161e6785abc35d03d8c70cdd6fb99581b81508c3e81a2fa33f36ca052a",
     "kind": "qemu-build"
   },
   {
     "name": "libfdt-dev_1.7.0-2build1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/d/device-tree-compiler/libfdt-dev_1.7.0-2build1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libfdt-dev_1.7.0-2build1_amd64.deb",
     "sha256": "df6cf1365c0bee7ee23433ef471be55c6b3a400fb980c655fbe78773593d9102",
     "kind": "qemu-build"
   },
   {
     "name": "libpixman-1-dev_0.42.2-1build1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/p/pixman/libpixman-1-dev_0.42.2-1build1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libpixman-1-dev_0.42.2-1build1_amd64.deb",
     "sha256": "e2e8dca700dfa69f8b5f80df5ba5db2090b0cd5cd497a4351e82f5ada5dc94e8",
     "kind": "qemu-build"
   },
   {
     "name": "python3-pip-whl_24.0+dfsg-1ubuntu1.3_all.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/universe/p/python-pip/python3-pip-whl_24.0%2bdfsg-1ubuntu1.3_all.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/python3-pip-whl_24.0%2bdfsg-1ubuntu1.3_all.deb",
     "sha256": "4b7c50db8f261b208c1d9cde8db148c1f682cc516957b986ada5088cfcee1359",
     "kind": "qemu-wheel"
   },
   {
     "name": "python3-setuptools-whl_68.1.2-2ubuntu1.2_all.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/universe/s/setuptools/python3-setuptools-whl_68.1.2-2ubuntu1.2_all.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/python3-setuptools-whl_68.1.2-2ubuntu1.2_all.deb",
     "sha256": "edfa94cc1f6a33af99cfaf6ebfe35dbcd9c4bdd8555b90c0d8e78479faf5c8f0",
     "kind": "qemu-wheel"
   },
   {
     "name": "linux-tools-6.8.0-71_6.8.0-71.71_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-tools-6.8.0-71_6.8.0-71.71_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/linux-tools-6.8.0-71_6.8.0-71.71_amd64.deb",
     "sha256": "948333376ce9b9ea978ade87b1a39fe106260c4903e5629d4d80964c228ecc44",
     "kind": "perf-tool"
   },
   {
     "name": "libtraceevent1_1.8.2-1ubuntu2.1_amd64.deb",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/libt/libtraceevent/libtraceevent1_1.8.2-1ubuntu2.1_amd64.deb",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libtraceevent1_1.8.2-1ubuntu2.1_amd64.deb",
     "sha256": "fb03496824a22ffb70c67a92a66c4e369bbbefc934078a1fecda564364793d56",
     "kind": "perf-tool"
   }

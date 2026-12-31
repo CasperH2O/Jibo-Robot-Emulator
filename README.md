@@ -52,8 +52,8 @@ First, install the required packages and get the repository:
 ```bash
 sudo apt install git python3 curl patch openssl e2fsprogs gdisk bc perl xz-utils \
   zlib1g libpixman-1-0 libffi8 libpcre2-8-0
-git clone https://github.com/CasperH2O/Jibo-Robot-Emulator.git
-cd Jibo-Robot-Emulator
+git clone https://github.com/CasperH2O/Jibo-Virtual-Machine.git
+cd Jibo-Virtual-Machine
 ```
 
 Then, download the build tools and build the kernel, QEMU and the graphics library. This only has to be done once, each build takes a few minutes:
