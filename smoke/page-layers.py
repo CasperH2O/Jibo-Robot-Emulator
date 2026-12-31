@@ -34,13 +34,16 @@ BLACK, GREEN, YELLOW, DARK, TEAL = (0, 0, 0), (0, 255, 0), (255, 255, 0), (7, 21
 BUTTON = (100, 500, 200, 100)  # left, top, width, height on the robot's 1280 x 720 screen
 ON_3D, ON_BUTTON, BESIDE = (200, 200), (200, 550), (1000, 300)
 PATIENCE = 10  # seconds a change gets to show
+LIMIT = 90  # seconds for the whole check, less than smoke/without-robot.py gives it
 checks = []
 
 SKILL = '''<!DOCTYPE html><body style="margin:0;background:#000;overflow:hidden">
 <script src="/gl-robot.js"></script>
 <canvas width="1280" height="720" style="display:block"></canvas>
 <div style="position:fixed;left:100px;top:500px;width:200px;height:100px;background:rgb(255,255,0)"></div>
+<div id="behind" hidden style="position:fixed;left:0;top:0;width:1280px;height:720px;background:rgb(9,9,9);z-index:-1"></div>
 <div id="cover" hidden style="position:fixed;left:0;top:0;width:1280px;height:720px;background:rgb(7,21,27)"></div>
+<div style="position:fixed;left:0;top:0;width:1280px;height:720px"></div>
 <script>
 const gl = document.querySelector('canvas').getContext('webgl');
 const program = gl.createProgram();
@@ -211,9 +214,18 @@ async def main(program):
             stage.screen = png(BLACK, YELLOW)
             await browser.run('document.getElementById("skill").contentDocument.getElementById("cover").hidden = true')
             await shows(browser, 'the 3D picture is back when that screen goes', picture)
+            await browser.run('const page = document.getElementById("skill").contentDocument;'
+                              'page.getElementById("behind").hidden = false;'
+                              'page.querySelector("canvas").style.pointerEvents = "none"')
+            await asyncio.sleep(2)
+            await shows(browser, 'something behind the 3D picture does not hide it', picture)
         finally:
             process.terminate()
-            process.wait(10)
+            try:
+                process.wait(10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
     server.close()
     print('GO' if all(checks) else 'NO-GO')
     return 0 if all(checks) else 1
@@ -224,4 +236,7 @@ if __name__ == '__main__':
     if not found:
         print('SKIP  what the page shows (no Chrome or Chromium here; name one in BROWSER)')
         sys.exit(0)
-    sys.exit(asyncio.run(main(found)))
+    try:
+        sys.exit(asyncio.run(asyncio.wait_for(main(found), LIMIT)))
+    except asyncio.TimeoutError:
+        sys.exit(f'NO-GO  not done in {LIMIT} s')

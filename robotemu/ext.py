@@ -3,6 +3,7 @@
 Nothing is mounted and no root is needed. A filesystem can also be one partition of a disk
 file: every function takes the byte `offset` at which it starts.
 """
+import re
 import struct
 import subprocess
 
@@ -98,6 +99,16 @@ def owners(image, blocks):
             block, _, inode = line.partition('\t')
             if block.isdigit():
                 found[int(block)] = int(inode) if inode.isdigit() else 0
+    return found
+
+
+def single_files(image, inodes):
+    """Those of the inodes that are regular files with one name."""
+    found = []
+    for inode in inodes:
+        printed = ' '.join(requests(image, [f'stat <{inode}>'])[0])
+        if re.search(r'Type: regular\b', printed) and re.search(r'Links: 1\b', printed):
+            found.append(inode)
     return found
 
 

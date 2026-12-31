@@ -94,7 +94,8 @@ yours, and everything takes twice as long. That way it speaks, moves and listens
 falling behind.
 
 A copy of your own robot runs in real time, which asks more of the computer. If it talks slowly or
-misses what you say, set `"timescale"` to 2 in its profile.
+misses what you say, set `"timescale"` to 2 in its profile. A laptop needed that for a 5x1 robot
+([PERFORMANCE.md](PERFORMANCE.md#mode-normal-what-stretches-speech-2026-12-01)).
 
 To try real time for one start:
 

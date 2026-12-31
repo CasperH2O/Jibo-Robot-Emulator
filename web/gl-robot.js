@@ -137,20 +137,21 @@
     commands.push([context.id, null, '!' + name, value]);
   }
 
-  function opaque(element) {
-    var style = getComputedStyle(element);
-    return /^rgb\(|, 1\)$/.test(style.backgroundColor);
+  // Does this element, which lies over the canvas, hide what is behind it?
+  function hides(element, canvas) {
+    if (!/^rgb\(|, 1\)$/.test(getComputedStyle(element).backgroundColor)) return false;
+    for (var each = element; each && !each.contains(canvas); each = each.parentElement) {
+      if (parseFloat(getComputedStyle(each).opacity) < 1) return false;
+    }
+    return true;
   }
 
-  // Does something opaque lie over the canvas at this point of the page?
+  // Is the canvas hidden at this point of the page? Only a background colour counts as hiding
+  // it, not a picture; and an element that takes no touches (pointer-events) is not found here.
   function coveredAt(canvas, x, y) {
-    var solid = false, over = document.elementFromPoint(x, y);
-    if (!over) return false;
-    for (; over && !over.contains(canvas); over = over.parentElement) {
-      if (parseFloat(getComputedStyle(over).opacity) < 1) return false;
-      solid = solid || opaque(over);
-    }
-    return solid;
+    var pile = document.elementsFromPoint(x, y);   // from the top down
+    var at = pile.indexOf(canvas);
+    return at > 0 && pile.slice(0, at).some(function (element) { return hides(element, canvas); });
   }
 
   // Is the canvas hidden behind the rest of the page, or not displayed? The browser then shows

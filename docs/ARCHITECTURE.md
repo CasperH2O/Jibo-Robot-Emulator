@@ -130,7 +130,7 @@ machine's counter, sixteen at time scale 1, and only those values divide them. T
 refuses any other value with a message and then does not scale time; the launcher refuses
 one in a profile or in `ROBOTEMU_TIMESCALE` before it starts anything.
 The bridge keeps the emulated hardware on the same slowed clock. The default is 4; the
-Phoenix profile uses 2. Real time, 1, is reached with our own build of QEMU and with the audio
+Phoenix profile uses 2, and the profiles for a backup of a 5x1 or Phoenix robot 1. Real time, 1, is reached with our own build of QEMU and with the audio
 service's speech enhancement off (`"audio": {"speech_enhancement": false}` in the profile; see
 [DEVIATIONS.md](DEVIATIONS.md)) on a fast host that has nothing else to do, and is not held
 there. At real time the robot's processors are about 70% idle at rest

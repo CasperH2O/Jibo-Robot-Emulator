@@ -12,7 +12,8 @@ smoke/without-robot.py
 This needs only a checkout, with `git`, `bash` and `openssl` (and `node` for the page's scripts,
 which it otherwise skips and says so, and Chrome or Chromium for what the page shows, likewise).
 It runs `cloud-gateway.py`, `gl-state.py`, `page-layers.py` (what the built-in page shows of the
-robot's screen and the skill's 3D graphics), `bootloader.py`,
+robot's screen and the skill's 3D graphics), `strip-identity.py` (a made-up identity leaves nothing
+of the old one; needs e2fsprogs), `bootloader.py`,
 `board-flash.py` (the emulated motor boards take a firmware as the robot's updater gives them
 one), `disk-copy.py` (the copy that snapshots are made with) and `scripts/publication-check`.
 

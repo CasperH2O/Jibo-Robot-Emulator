@@ -4,10 +4,11 @@
     smoke/without-robot.py
 
 Needs nothing fetched or built: a checkout is enough, with git, bash and openssl on this
-machine (and node, for the page scripts; without it they are skipped, and said so). Checks that
+machine (and node for the page scripts, e2fsprogs for strip-identity.py and Chrome or Chromium
+for page-layers.py; what is missing is skipped, and said so). Checks that
 - every Python file, shell script, settings file and page script in the repository is well formed;
 - the checks that need no robot pass: smoke/cloud-gateway.py, gl-state.py, page-layers.py,
-  bootloader.py, board-flash.py and disk-copy.py;
+  strip-identity.py, bootloader.py, board-flash.py and disk-copy.py;
 - the repository can be public: scripts/publication-check.
 What one of those checks skips is said here too, and one that does not end is given up.
 Exit status 0 means every check passed.
@@ -19,7 +20,8 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-CHECKS = ['smoke/cloud-gateway.py', 'smoke/gl-state.py', 'smoke/page-layers.py', 'smoke/bootloader.py', 'smoke/board-flash.py',
+CHECKS = ['smoke/cloud-gateway.py', 'smoke/gl-state.py', 'smoke/page-layers.py',
+          'smoke/strip-identity.py', 'smoke/bootloader.py', 'smoke/board-flash.py',
           'smoke/disk-copy.py', 'scripts/publication-check']
 PATIENCE = 120  # seconds one of them gets; each takes a few
 checks = []

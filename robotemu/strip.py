@@ -122,16 +122,30 @@ def _clear_unused(image, places):
     return {block: inode for block, inode in owner.items() if block not in free}
 
 
-def _place(inode, paths):
+def _masked(path, needles):
+    """A path as a message may show it: a file can be named after the robot."""
+    for kind, needle in needles:
+        path = path.replace(needle.decode(), f'<{kind}>')
+    return '/var' + path
+
+
+def _place(inode, paths, needles):
     if inode in paths:
-        return '/var' + paths[inode]
+        return _masked(paths[inode], needles)
     return "the filesystem's own records" if not inode else f'a file without a name (inode {inode})'
 
 
-def _discard(image, paths):
+def _expendable(image, paths):
+    """The files among `paths` ({inode: path}) that may go. A directory, or a file that has a
+    second name elsewhere, is not one of them."""
+    matching = {inode: path for inode, path in paths.items() if EXPENDABLE.match(path)}
+    return sorted(matching[inode] for inode in ext.single_files(image, matching))
+
+
+def _discard(image, paths, needles):
     """Overwrite and remove files the robot can do without."""
     for path in paths:
-        print(f'  note: /var{path} names the robot; it is left out', flush=True)
+        print(f'  note: {_masked(path, needles)} names the robot; it is left out', flush=True)
     overwrite(image, paths)
     _, complaints = ext.requests(image, [f'rm {ext.quoted(path)}' for path in paths], write=True)
     if any(ext.cat(image, path) is not None for path in paths):
@@ -161,13 +175,13 @@ def verify(image, values, own):
         return
     held = _clear_unused(image, places)
     paths = ext.names(image, [inode for inode in held.values() if inode])
-    spare = sorted(path for path in paths.values() if EXPENDABLE.match(path))
+    spare = _expendable(image, paths)
     if spare:
-        _discard(image, spare)
+        _discard(image, spare, needles)
         places = _places(image, needles)
         held = _clear_unused(image, places)
         paths = ext.names(image, [inode for inode in held.values() if inode])
-    found = sorted({(kind, _place(inode, paths)) for block, inode in held.items() for kind in places[block]})
+    found = sorted({(kind, _place(inode, paths, needles)) for block, inode in held.items() for kind in places[block]})
     if not found and _places(image, needles):
         found = [('identity', 'space that could not be cleared')]
     if found:
