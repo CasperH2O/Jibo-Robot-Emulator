@@ -1,12 +1,12 @@
 # Jibo Robot Emulator
 
-Emulator that runs the actual robot software of Jibo, the social robot, on a PC. The operating system, services, voice and skills are the ones from the robot. The hardware is emulated and can be seen and controlled from a web page.
+Emulator that runs the actual robot software of Jibo, the social robot, on a PC. This allows you to run a copy of your own Jibo, from a backup made with for example the [Jibo DFU Mod Toolkit](https://github.com/Paskooter/Jibo-DFU-Mod-Toolkit). The operating system, services, voice and skills are the ones from the robot. The hardware is emulated and can be seen and controlled from a web page.
 
 <img src="docs/img/web-ui.png" alt="Web page of the emulator with the eye of a 5x1 robot" width="600"/>
 
 Useful for trying out a skill or system update before putting it on a real Jibo, or to have a look at how the robot works inside.
 
-Please note that this repository does not contain any robot software. For that, either a community image is downloaded or you bring a backup of your own robot.
+Please note that this repository does not contain any robot software.
 
 ## Current state
 
