@@ -1,0 +1,12 @@
+{
+  "name": "phoenix-backup",
+  "description": "A copy of your own robot that runs Phoenix, from a partition backup set (scripts/import-backup phoenix-backup <set>). It is the same robot as the one it was copied from: keep that one switched off while the copy runs. A made-up identity would leave it without the keys of its cloud.",
+  "image": {
+    "kind": "backup-set",
+    "id": "phoenix-backup"
+  },
+  "timescale": 1,
+  "audio": {
+    "speech_enhancement": false
+  }
+}

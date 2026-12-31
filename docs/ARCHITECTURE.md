@@ -78,10 +78,9 @@ The same picture as text:
  Cloud outside this repository: Phoenix, 5x1, or none.
 ```
 
-The Phoenix profile can route cloud connections through the bridge's TLS gateway. The BE
-profile uses a separate disk and a made-up identity; its copy of a clone has been upgraded to
-BE/5x1 and talks to the 5x1 cloud, which recognises what is said to it. The clone profile
-retains the backup's identity and state by default. There are no cameras, so the virtual
+The Phoenix profile can route cloud connections through the bridge's TLS gateway. A copy
+of a 5x1 robot talks to the 5x1 cloud, which recognises what is said to it. The profiles for a
+backup keep the robot's identity and state by default. There are no cameras, so the virtual
 robot cannot see or scan QR codes. Docker packaging is left out for now.
 
 ## Hardware boundaries

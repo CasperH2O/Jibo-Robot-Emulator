@@ -8,7 +8,7 @@ profile obtains a robot image, or you supply one.
 | QEMU (the distribution's build, and the source of ours with the packages to build it), Linux 3.10.104 source, ARM cross compiler, zig, make, `perf`; Mesa and zlib sources and two Python build modules for the software OpenGL library | `scripts/setup` downloads them from their public homes. Every file is pinned by URL and SHA-256 in `setup/sources.lock.json`. | pins only |
 | A robot OS image, one of: | | |
 | · Phoenix OS full-flash image | `scripts/fetch-image phoenix` downloads it from the Phoenix service after you confirm. Pinned by SHA-256. | pins only |
-| · A partition backup set of your own robot | You supply it: `scripts/import-backup clone <the set, a directory or a .zip>` checks every partition image against the set's own sizes and checksums and copies it under `data/`. | never |
+| · A partition backup set of your own robot | You supply it: `scripts/import-backup 5x1-backup <the set, a directory or a .zip>` (or `phoenix-backup`, or `clone`) checks every partition image against the set's own sizes and checksums and copies it under `data/`. | never |
 | A cloud for the robot to talk to | You run or choose it. A profile holds only its address. | never |
 | Cloud account, robot identity, keys | Your own; a profile seeds them into the emulator's `/var`. | never |
 | Built disks, snapshots, logs | Generated under `data/`, which git ignores. | never |
@@ -37,82 +37,74 @@ A profile is a file `profiles/<name>.json`; every script takes that name. Its se
 (`scripts/build-disk`); the others at every start. `scripts/emu <profile> start --mode <mode>`
 changes the mode of a disk that exists, from then on.
 
-## A clone of your own robot
+## A copy of your own robot
 
 A backup set, as the [Jibo DFU Mod Toolkit](https://github.com/Paskooter/Jibo-DFU-Mod-Toolkit)
-writes one (*Back up every partition*), is a `backup-set.json` and one image
-per partition of the robot. The `clone` profile builds a virtual robot from it:
+writes one (*Back up every partition*), is a `backup-set.json` and one image per partition of
+the robot. The commands are in the [README](../README.md#your-own-jibo). What you need:
 
-```sh
-scripts/import-backup clone ~/backups/2026-01-01_00-00-00Z.zip
-scripts/build-disk clone
-scripts/emu clone start
-```
+| | A robot that runs 5x1 | A robot that runs Phoenix |
+|---|---|---|
+| Profile | `5x1-backup` | `phoenix-backup` |
+| Backup | All six partitions | All six partitions |
+| First-time setup | Done on the real robot: it needs a camera and Wi-Fi, which the emulator lacks | The same |
+| Server | None of your own: it uses the 5x1 servers | The one it used, jibo.io or your own. See below |
+| Its own identity | Kept | Kept, and with it the keys of its cloud |
+| A made-up identity | `"strip_identity": true` in the profile. It makes new keys by itself | Leaves it without keys: register it as a new robot at your own server |
+| Tested | With a backup made of a virtual 5x1 robot: it moves, and answers a spoken question. At half speed | With a backup made of a virtual Phoenix robot: it moves, talks and hears its wake word. At half speed, and without its server |
 
-- The clone **is** your robot as it was: its mode, name, serial number, and any keys for a
-  cloud. Do not let both be online as the same robot. `"strip_identity": true` in the profile
-  gives the clone a made-up identity and host name and removes the keys and the Wi-Fi
-  networks when the disk is built; `"mode"` gives it a mode other than the robot's.
+How to convert a robot to either is not described here: ask its community. Any other backup, of a
+robot with its original software for example, can be started with the profile `clone`.
+
+**Phoenix at jibo.io.** A robot signs its requests with the time on its clock, and a server
+refuses one that is minutes off. So the copy has to run in real time (`"timescale": 1`, as the
+profile has it) to use jibo.io. Not tested.
+
+**Phoenix on a server of your own.** Give the profile a `cloud` section with the host names your
+robot uses, as `profiles/phoenix.json` has one ([Giving the robot a cloud](#giving-the-robot-a-cloud)),
+and put the robot's own keys in the file it names: `/var/jibo/credentials.json` on the robot. The
+copy may then run slower than real time.
+
+More about a copy:
+
+- It **is** your robot as it was: its mode, name, serial number and any keys for a cloud. Keep the
+  real one switched off while the copy runs, or build the copy with `"strip_identity": true`, which
+  gives it a made-up identity and host name and removes the keys and the Wi-Fi networks. `"mode"`
+  gives it a mode other than the robot's.
 - What `"strip_identity"` does to the copy of the var partition: the files that say who the
   robot is (its identity, its keys, its host name and hosts file, its Wi-Fi settings) are
   overwritten on the partition before they are replaced or removed, since removing a file
   leaves what was in it. Then the whole partition is searched for the robot's old serial
   number, name, processor id, Wi-Fi address, host name and cloud keys, as its files give them
   once the partition's journal has been played back: what is found in space nothing uses is
-  overwritten too. If a file in use still names the robot (a log, say, or a setting kept in
-  its Wi-Fi or hosts file), no disk is built, and the message says which kind of value is in
+  overwritten too. A log that names the robot goes, and so does what the conversion to 5x1
+  kept of the robot as it was. If any other file in use still names the robot (a setting kept
+  in its Wi-Fi or hosts file, say), no disk is built, and the message says which kind of value is in
   which file, never the value itself. Nor is a disk built from a backup whose identity or key
   file cannot be read: what it holds could not be searched for. A value shorter than six
   characters cannot be told from ordinary text and is not searched for; the build says so.
-- The backup holds no bootloader settings, so the clone starts from its first root partition.
-- Without a `"timescale"` the clone's clock runs four times slower than yours. An OS from 2018
-  on keeps up at 2, as in the Phoenix profile, and at 1 on a fast host with nothing else to
-  do; an earlier one does not keep up at 1
-  ([DEVIATIONS.md](DEVIATIONS.md), Time).
-- A robot that was never set up shows its first-time set-up and stays there: set-up needs a
-  camera, which the virtual robot lacks.
-- To keep several clones, copy `profiles/clone.json` under another name with that `"name"`.
-  With the same image `"id"` they are built from the same backup, which is never changed;
-  each has its own disk. `profiles/be.json` is such a copy, for the upgrade of a robot that
-  was never set up to BE/5x1.
-- A clone reaches the internet, as a robot does through its Wi-Fi
-  ([DEVIATIONS.md](DEVIATIONS.md), Machine and kernel). What a clone tells a server, it tells it
-  as the robot it was copied from: give it a made-up identity (`"strip_identity": true`) unless
-  that robot is switched off for good. `"internet": false` in its profile keeps the way out
-  closed by giving the robot no default route: a setting inside the robot, not a wall. Do not
-  rely on it to contain an image you do not trust.
-- The upgrade to BE/5x1 that its community describes for a robot that was never set up can be
-  done on such a copy, step by step in the [README](../README.md#5x1): start it in the developer mode the upgrade asks for, and run the
-  community's commands in it (`scripts/emu be shell`). The robot's own updater then restarts
-  the copy three times; about half an hour at time scale 2. Take a snapshot first
-  (`scripts/emu be snapshot factory`): an update that fails cannot be tried again in a
-  virtual robot. Afterwards the copy runs the BE software in mode
-  `normal`. It speaks, moves and hears its wake word; what is said to it after that goes to
-  the 5x1 cloud, which recognises it: BE's first meeting and its tutorial go through, and
-  "Hey Jibo, what time is it" is answered. Answer its
-  first question, "what's your name?", within a few seconds: left unanswered, the first
-  meeting stops there until BE is started again.
-- For the upgraded copy, as for the Phoenix image, `"audio": {"speech_enhancement": false}`
-  and a `"timescale"` of 2 for mode `normal` are the settings to start from
-  ([DEVIATIONS.md](DEVIATIONS.md), Configuration). At 1 the BE software leaves the robot
-  no time to spare: it speaks 1.7 times slower than it should, and the 5x1 cloud takes
-  4 to 26 seconds over a question.
+- The backup holds no bootloader settings, so the copy starts from its first root partition. An
+  update that was completed leaves the same system on both.
+- The profiles for 5x1 and Phoenix run in real time. On a computer that cannot keep up, set
+  `"timescale"` to 2 ([Speed](USAGE.md#speed)). Without a `"timescale"`, as in `clone`, the clock
+  runs four times slower than yours.
+- To keep several copies, copy the profile under another name with that `"name"`. With the same
+  image `"id"` they are built from the same backup, which is never changed; each has its own disk.
+- A copy reaches the internet, as a robot does through its Wi-Fi
+  ([DEVIATIONS.md](DEVIATIONS.md), Machine and kernel), and tells a server what the robot it was
+  copied from would. `"internet": false` in its profile keeps the way out closed by giving the
+  robot no default route: a setting inside the robot, not a wall. Do not rely on it to contain an
+  image you do not trust.
 - In mode `normal`, keep the built-in page open in a browser from the start, or anything else
   that joins the bridge as a page does. Without one the robot draws BE's graphics itself and BE
   falls behind: a first touch is lost, and a spoken request is answered with a greeting.
-- An upgraded copy takes a later update as a robot does, with the robot's own updater. In the
-  copy (`scripts/emu be shell`), as root: `jibo-get-update` asks the update server for a
-  package newer than the one installed, `jibo-download-update` fetches it, and
-  `jibo-apply-update` hands it over, called with the display and its key
-  (`DISPLAY=:0 XAUTHORITY=/tmp/.Xauthority`). The robot then restarts twice by itself. BE's own
-  panel offers the same updates and cannot install them in the copy. Take a snapshot first, as for the upgrade.
-- Keep the finished copy as a snapshot and start every test from it:
-  `scripts/emu be snapshot <name>` once, `scripts/emu be restore <name>` before each test. A
-  stop in mode `normal` can end in a power cut. For a snapshot of a robot that was shut down
+- Keep a good copy as a snapshot and start every test from it: `scripts/emu 5x1-backup snapshot <name>`
+  once, `scripts/emu 5x1-backup restore <name>` before each test. A snapshot belongs to its profile;
+  another profile cannot take it.
+- A stop in mode `normal` can end in a power cut. For a snapshot of a robot that was shut down
   cleanly and starts in mode `normal`: start it in the developer mode
-  (`scripts/emu be start --mode int-developer`), write the mode back in the robot
-  (`echo '{"mode": "normal"}' > /var/jibo/mode.json`), and stop it. A snapshot belongs to its
-  profile; another profile cannot take it yet.
+  (`scripts/emu 5x1-backup start --mode int-developer`), write the mode back in the robot
+  (`scripts/emu 5x1-backup shell`, then `echo '{"mode": "normal"}' > /var/jibo/mode.json`), and stop it.
 
 ## Giving the robot a cloud
 

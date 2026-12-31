@@ -26,6 +26,7 @@
   var link = 0;                         // counts the connections to the bridge
   var early = [], earlyBytes = 0;       // messages made while the connection was still opening
   var nextContext = 1;
+  var recent = [];                      // the newest contexts, whose canvases are looked at (covered)
   var commands = [], blobs = [], blobBytes = 0;
   var pictures = new Map();             // picture address -> bytes
   var stats = { frames: 0, commands: 0, bytes: 0, dropped: 0 };
@@ -136,11 +137,50 @@
     commands.push([context.id, null, '!' + name, value]);
   }
 
+  function opaque(element) {
+    var style = getComputedStyle(element);
+    return /^rgb\(|, 1\)$/.test(style.backgroundColor);
+  }
+
+  // Does something opaque lie over the canvas at this point of the page?
+  function coveredAt(canvas, x, y) {
+    var solid = false, over = document.elementFromPoint(x, y);
+    if (!over) return false;
+    for (; over && !over.contains(canvas); over = over.parentElement) {
+      if (parseFloat(getComputedStyle(over).opacity) < 1) return false;
+      solid = solid || opaque(over);
+    }
+    return solid;
+  }
+
+  // Is the canvas hidden behind the rest of the page, or not displayed? The browser then shows
+  // the robot's own screen only. Five points decide: the middle, and near each corner.
+  // A canvas that is not in the page counts as seen.
+  function covered(canvas) {
+    if (!document.documentElement.contains(canvas)) return false;
+    var box = canvas.getBoundingClientRect();
+    if (!box.width || !box.height || getComputedStyle(canvas).visibility === 'hidden') return true;
+    return [[0.5, 0.5], [0.02, 0.02], [0.98, 0.02], [0.02, 0.98], [0.98, 0.98]].every(function (at) {
+      return coveredAt(canvas, box.left + at[0] * box.width, box.top + at[1] * box.height);
+    });
+  }
+
+  function look() {
+    if (!remote) return;
+    recent.forEach(function (context) {
+      if (!known(context)) return;
+      var now = covered(context.canvas);
+      if (now === context.covered) return;
+      context.covered = now;
+      note(context, 'size', describe(context));
+    });
+  }
+
   function describe(context) {
     var box = context.canvas.getBoundingClientRect();
     return { attributes: context.real.getContextAttributes.call(context.gl),
              size: [context.gl.drawingBufferWidth, context.gl.drawingBufferHeight],
-             box: [box.left, box.top, box.width, box.height] };
+             box: [box.left, box.top, box.width, box.height], covered: context.covered };
   }
 
   function sized(context) {
@@ -277,6 +317,7 @@
     context.next = 1;
     context.uniforms = {};
     context.width = context.height = 0;
+    context.covered = false;
     context.blanked = 0;
     if (known(context)) note(context, 'context', describe(context));
   }
@@ -287,6 +328,7 @@
     if (!started) { started = true; connect(); }
     var context = { id: nextContext++, canvas: canvas, gl: gl, real: {} };
     gl.__robotemu = context;
+    recent = recent.concat(context).slice(-6);   // as many as the browser keeps (gl.js)
     wrapAll(context, gl, GL.prototype, null);
     begin(context);
     // A context that was lost comes back empty; the skill sets it up again from the start.
@@ -379,6 +421,7 @@
     });
   };
   setInterval(flush, 100);   // for drawing done outside animation frames
+  setInterval(look, 500);
   // For the bridge: did this get here before the page could have made a WebGL context?
   // A page whose own scripts have begun may have one that was never seen being made, on a
   // canvas it has yet to put in the document.

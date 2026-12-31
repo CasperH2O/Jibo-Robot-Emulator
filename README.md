@@ -15,7 +15,7 @@ The robot boots with all of its own services, moves its (virtual) body, talks, h
 A few limitations to be aware of:
 
 - No cameras, so Jibo is blind. No face tracking, no photos and the first time setup can't be completed.
-- Runs at half speed (0.5x) by default. This is a limitation of my own laptop, an Intel Core i7-1370P with DDR5 memory, which can't hold real time. More powerful hardware should be able to, but I have not been able to test this. See [Speed](docs/USAGE.md#speed) on how to change it.
+- The Phoenix image runs at half speed (0.5x) by default. This is a limitation of my own laptop, an Intel Core i7-1370P with DDR5 memory, which can't hold real time. More powerful hardware should be able to, but I have not been able to test this. See [Speed](docs/USAGE.md#speed) on how to change it.
 - No Wi-Fi, a wired network connection is emulated instead.
 - The processing of the microphone array is turned off, so Jibo does not know which direction a voice comes from.
 - One robot can run at a time.
@@ -67,7 +67,7 @@ gl/build.sh
 
 ## Usage
 
-There are two robots to choose from, based on the two community projects that keep Jibo alive. Phoenix is the easiest to start with, since the image can be downloaded. For 5x1 you need a backup of your own Jibo, but you do get a robot that answers questions without having to run a server.
+The easiest way to start is with the Phoenix image, which can be downloaded. If your own Jibo runs 5x1 or Phoenix, you can also run a copy of him from a backup.
 
 ### Phoenix
 
@@ -94,9 +94,9 @@ Both should end with `GO`.
 
 For the eye and to have questions answered, the robot needs a Phoenix server. See [Giving the robot a cloud](docs/BRING-YOUR-OWN.md#giving-the-robot-a-cloud).
 
-### 5x1
+### Your own Jibo
 
-This creates a copy of your own Jibo and converts the copy to 5x1. The real robot and the backup are not changed. So far only done with the backup of a Jibo that was never set up. For a Jibo that has been in use, first read [A clone of your own robot](docs/BRING-YOUR-OWN.md#a-clone-of-your-own-robot).
+This runs a copy of your own Jibo from a backup. Your Jibo has to run 5x1 or Phoenix already and has to be past the first time setup. How to get him there is explained by the [Jibo Modding Guide](https://jibo.guide/) (5x1) and [Phoenix](https://jibo.io/), not here. The real robot and the backup are not changed.
 
 **Backup**
 
@@ -108,32 +108,23 @@ Please note that the backup contains personal data, such as the name of your Jib
 
 **Create the copy**
 
+The copy is the same robot as your Jibo, with the same name and keys. **Switch off the real one while the copy runs.**
+
 To import the backup (directory or .zip), create the copy and start it, run:
 
 ```bash
-scripts/import-backup clone "<path to your backup>"
-scripts/build-disk be
-scripts/emu be snapshot factory
-scripts/emu be start
+scripts/import-backup 5x1-backup "<path to your backup>"
+scripts/build-disk 5x1-backup
+scripts/emu 5x1-backup start
 ```
 
-The copy gets a made up name and serial number, so it is not mistaken for the real one. The snapshot is there to go back to, in case the conversion fails.
+For a Jibo that runs Phoenix, use `phoenix-backup` instead of `5x1-backup`.
 
-**Convert to 5x1**
+Then open http://127.0.0.1:8290/ in your browser and keep it open. The copy starts the way your Jibo does. If he talks slowly or misses what you say, your computer can't keep up, see [Speed](docs/USAGE.md#speed).
 
-Open http://127.0.0.1:8290/ and wait for the green check mark. Then open a shell on the robot, this replaces the SSH login that is used for a real Jibo:
+What to expect from each, and how to give the copy a name of its own, can be found in [A copy of your own robot](docs/BRING-YOUR-OWN.md#a-copy-of-your-own-robot).
 
-```bash
-scripts/emu be shell
-```
-
-In this shell, run the commands from [Run the Post-Mod script](https://jibo.guide/mod/pmscript/#run-the-post-mod-script) of the Jibo Modding Guide. For a Jibo that was never set up a different script is needed, the guide mentions where to ask for it. Use `Ctrl-]` to leave the shell.
-
-The robot now updates and restarts a couple of times by itself. This takes about half an hour, keep the web page open.
-
-Results in a circle with the text "Touch". Click on it to meet your Jibo. Do answer his first question within a few seconds, otherwise he stops there. After that, keep the "Hold to talk" button pressed and ask "Hey Jibo, what time is it?".
-
-Please don't share the converted copy, it contains the robot software.
+Please don't share the copy, it contains the robot software and your personal data.
 
 ### Stopping
 
@@ -143,7 +134,7 @@ To shut down the robot, run:
 scripts/emu phoenix stop
 ```
 
-Or with `be` instead of `phoenix` for the 5x1 robot.
+Or with the name of your copy, for example `5x1-backup`, instead of `phoenix`.
 
 ## Documentation
 

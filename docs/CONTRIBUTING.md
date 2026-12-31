@@ -37,7 +37,7 @@ commit. Where knowledge came from it cannot check: that stays with you.
 - Work is committed on `main`, which always passes its checks. No tags are used.
 - `smoke/without-robot.py` runs everything that needs no robot software, in about ten seconds: it
   checks that every Python file, shell script, settings file and page script is well formed,
-  runs the five checks that need no robot (`cloud-gateway`, `gl-state`, `bootloader`,
+  runs the six checks that need no robot (`cloud-gateway`, `gl-state`, `page-layers`, `bootloader`,
   `board-flash`, `disk-copy`) and `scripts/publication-check`, shows what any of them skipped,
   and gives up on one that has not ended after 120 s. It needs a git checkout, with `git`,
   `bash` and `openssl` (and `node` for the page scripts, which it otherwise skips and says so).

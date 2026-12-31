@@ -12,10 +12,10 @@ class Replayer {
   constructor(holder, onChange) {
     this.holder = holder;          // element the canvases go into
     this.onChange = onChange || (() => {});
-    this.contexts = new Map();     // id in the robot -> {canvas, gl, objects, extensions, drawn}
+    this.contexts = new Map();     // id in the robot -> {canvas, gl, objects, extensions, drawn, covered}
     this.waiting = [];
     this.busy = false;
-    this.stats = { frames: 0, commands: 0, errors: 0, lastError: '', bytes: 0, shown: null };
+    this.stats = { frames: 0, commands: 0, errors: 0, lastError: '', bytes: 0, shown: null, covered: false };
   }
 
   // One message from the bridge: 4 bytes of length, JSON, then the binary pieces.
@@ -48,6 +48,7 @@ class Replayer {
     this.contexts.clear();
     this.waiting = [];
     this.stats.shown = null;
+    this.stats.covered = false;
     this.onChange();
   }
 
@@ -93,7 +94,7 @@ class Replayer {
     this.place(canvas, about);
     const gl = canvas.getContext('webgl', about.attributes) || canvas.getContext('experimental-webgl', about.attributes);
     this.holder.appendChild(canvas);
-    this.contexts.set(id, { canvas, gl, objects: new Map(), extensions: {}, drawn: false });
+    this.contexts.set(id, { canvas, gl, objects: new Map(), extensions: {}, drawn: false, covered: !!about.covered });
   }
 
   // Where the skill's canvas sits on the robot's 1280 x 720 screen is where ours goes.
@@ -132,6 +133,7 @@ class Replayer {
         if (context.canvas.width !== packed.size[0]) context.canvas.width = packed.size[0];
         if (context.canvas.height !== packed.size[1]) context.canvas.height = packed.size[1];
         this.place(context.canvas, packed);
+        context.covered = !!packed.covered;
         continue;
       }
       try {
@@ -159,7 +161,12 @@ class Replayer {
     let shown = null;
     for (const [id, context] of this.contexts) if (context.drawn) shown = id;
     for (const [id, context] of this.contexts) context.canvas.hidden = id !== shown;
-    if (shown !== this.stats.shown) { this.stats.shown = shown; this.onChange(); }
+    // Behind the rest of the skill's page there is nothing of it to see.
+    const covered = shown !== null && this.contexts.get(shown).covered;
+    if (shown !== this.stats.shown || covered !== this.stats.covered) {
+      Object.assign(this.stats, { shown, covered });
+      this.onChange();
+    }
   }
 }
 

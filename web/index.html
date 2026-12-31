@@ -24,7 +24,7 @@
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--quiet); margin: 0 0 8px; }
   .note { color: var(--quiet); }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
-  #screen-wrap { position: relative; background: var(--screen-edge); border-radius: 8px; overflow: hidden;
+  #screen-wrap { position: relative; isolation: isolate; background: var(--screen-edge); border-radius: 8px; overflow: hidden;
                  aspect-ratio: 16 / 9; display: grid; place-items: center;
                  cursor: pointer; touch-action: none; user-select: none; }
   #screen { width: 100%; height: 100%; object-fit: contain; display: block; cursor: pointer;
@@ -33,8 +33,9 @@
   #gl { position: absolute; inset: 0; pointer-events: none; background: #000; }
   #gl canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
   /* While 3D graphics are drawn here, the robot's own screen still has everything else on the
-     skill's page (text, pictures). It goes on top, and its black lets the 3D picture through. */
-  #screen-wrap.forwarded #screen { position: absolute; inset: 0; mix-blend-mode: lighten; }
+     skill's page (text, pictures). It goes on top, and its black lets the 3D picture through.
+     Where the rest of the page covers the 3D picture, only the robot's own screen is shown. */
+  #screen-wrap.forwarded #screen { position: absolute; inset: 0; z-index: 1; mix-blend-mode: lighten; }
   .ring { height: 14px; border-radius: 7px; margin-top: 10px; border: 1px solid var(--line);
           background: #000; transition: background .2s, box-shadow .2s; }
   .dials { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
@@ -282,8 +283,9 @@ const replayer = new Replayer($('gl'), showDrawing);
 let drawing = null, robotPage = false;
 function showDrawing() {
   const here = replayer.stats.shown !== null;
-  $('gl').hidden = !here;
-  $('screen-wrap').classList.toggle('forwarded', here);
+  const seen = here && !replayer.stats.covered;
+  $('gl').hidden = !seen;
+  $('screen-wrap').classList.toggle('forwarded', seen);
   $('s-gl').textContent = !$('draw-here').checked ? 'in the robot (switched off here)'
     : here ? 'in this browser' : robotPage ? 'in this browser, once the skill draws' : 'in the robot';
   $('draw-note').textContent = replayer.stats.errors

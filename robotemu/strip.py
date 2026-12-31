@@ -3,7 +3,8 @@
 Removing a file frees its blocks and leaves what was in them. So the blocks of every file that
 says who the robot is are overwritten before the file goes, and afterwards the whole
 filesystem is searched for the old values: what is left in space nothing uses is overwritten
-too, and anything else that still names the robot stops the build. Messages say what kind of
+too, a log or a file the conversion to 5x1 left behind goes when it names the robot, and
+anything else that still does stops the build. Messages say what kind of
 value was found and where, never the value.
 """
 import json
@@ -18,6 +19,9 @@ KEYS = '/jibo/credentials.json'
 HOSTNAME = '/etc/hostname'
 HOSTS = '/etc/hosts'
 WIFI = '/etc/wpa_supplicant.conf'
+# What may go when it names the robot, because no program of the robot needs it: its logs, and
+# what the conversion to 5x1 kept of the robot as it was and noted about itself.
+EXPENDABLE = re.compile(r'/log/|/jibo/pm-oobe-before-5x1/|/jibo/5x1-pm-oobe-(state|complete)\.json$')
 # A shorter value cannot be told from ordinary text in a search of the whole filesystem.
 SHORTEST = 6
 SEARCHED = {'serial_number': 'serial number', 'name': 'name', 'cpuid': 'processor id',
@@ -124,11 +128,22 @@ def _place(inode, paths):
     return "the filesystem's own records" if not inode else f'a file without a name (inode {inode})'
 
 
+def _discard(image, paths):
+    """Overwrite and remove files the robot can do without."""
+    for path in paths:
+        print(f'  note: /var{path} names the robot; it is left out', flush=True)
+    overwrite(image, paths)
+    _, complaints = ext.requests(image, [f'rm {ext.quoted(path)}' for path in paths], write=True)
+    if any(ext.cat(image, path) is not None for path in paths):
+        raise SystemExit('Removing files that name the robot from var failed: ' + complaints[-500:])
+
+
 def verify(image, values, own):
     """Search the filesystem for the robot's old values, clear what is left of them in unused
-    space, and stop if anything in use still holds one. `own` are the texts the profile itself
-    gave the clone (its identity, its name): a value that stands in them is the clone's own
-    now. A file rewritten from the robot's own text is searched like any other."""
+    space and in files that may go (EXPENDABLE), and stop if anything else holds one. `own` are
+    the texts the profile itself gave the clone (its identity, its name): a value that stands in
+    them is the clone's own now. A file rewritten from the robot's own text is searched like any
+    other."""
     needles, short = [], set()
     for kind, value in values:
         if any(value in text for text in own):
@@ -146,6 +161,12 @@ def verify(image, values, own):
         return
     held = _clear_unused(image, places)
     paths = ext.names(image, [inode for inode in held.values() if inode])
+    spare = sorted(path for path in paths.values() if EXPENDABLE.match(path))
+    if spare:
+        _discard(image, spare)
+        places = _places(image, needles)
+        held = _clear_unused(image, places)
+        paths = ext.names(image, [inode for inode in held.values() if inode])
     found = sorted({(kind, _place(inode, paths)) for block, inode in held.items() for kind in places[block]})
     if not found and _places(image, needles):
         found = [('identity', 'space that could not be cleared')]

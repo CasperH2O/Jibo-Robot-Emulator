@@ -119,7 +119,7 @@ wherever they turn up. That is all it knows to mask: read its output before you 
 | The skill runtime is started with a debugging port, 9222, which listens inside the robot only and speaks the Chrome DevTools protocol; a script registered there with `Page.addScriptToEvaluateOnLoad` runs before a page's own scripts | `bridge/gl.py` | Image: the runtime's arguments in `jibo-system-manager.json`. The protocol: Chrome's public documentation. Experiment: the bridge's script is in place when the main skill makes its WebGL context |
 | The main skill draws through one WebGL context on one canvas, and deletes its shaders once they are linked into a program | `bridge/gl_state.py` | Experiment |
 | The skill started in each mode (`@be/be` in `normal`, `oobe-config` in `oobe`, none in the developer modes) | profiles | Image: `/usr/local/etc/jibo-ssm/jibo-ssm-<mode>.json` |
-| The main skill waits for the secure-transfer service's `hasBackupData`, which needs the robot's loop from its cloud | `profiles/be.json` | Experiment. Image: `@be/be/index.js`, `jibo-sts/service/SecureTransferService.js` |
+| The main skill waits for the secure-transfer service's `hasBackupData`, which needs the robot's loop from its cloud | `profiles/5x1-backup.json` | Experiment. Image: `@be/be/index.js`, `jibo-sts/service/SecureTransferService.js` |
 
 ## Services
 
@@ -146,7 +146,7 @@ wherever they turn up. That is all it knows to mask: read its output before you 
 | A skill runtime says which it is in the `User-Agent` of its debugging port's `/json/version` ("Electron/1.0.1" here, "Electron/1.4.3" in the Phoenix image). In this one a script evaluated in one of its windows before the window's first page has arrived, or registered to run in every page, leaves that page without its own script paths, and the skill in it does not load; `Page.getResourceTree` and the `Page.frameNavigated` event tell which page a window has without running anything | `bridge/gl.py` | Experiment: with the script put in early the page's module is the runtime's own start-up script and 15 modules are loaded; put in after the page arrived, the page's module is the page and the set-up skill loads its 559 modules and draws. The protocol: Chrome's public documentation |
 | It passes all sound through PulseAudio, in sinks of PulseAudio's own, which takes about three emulated processors at time scale 1 once the services run | `profiles/clone.json` (no time scale of its own) | Image: `/etc/pulse/system.pa`, `/etc/asound.conf`. Experiment: processor time per process over ten seconds |
 | Its start-up lists two public name servers before any network is joined; a default route and further name servers come from the Wi-Fi network's DHCP answer, and the wired port has an address and no route | `vhw/init.c` (`vhw.gateway`), `robotemu/emulator.py` | Image: `/etc/init.d/S04dns-prime`, `/etc/network/interfaces` in the var partition image, `/usr/share/udhcpc/default.script`. Experiment: with the route added the robot resolves names and fetches a page |
-| In mode `oobe` it starts its set-up skill by itself, which finds the robot's axes and then shows where to go on with a phone and a QR code | `profiles/be.json` | Experiment: the three boards indexed, and the screen as a browser drew it |
+| In mode `oobe` it starts its set-up skill by itself, which finds the robot's axes and then shows where to go on with a phone and a QR code | `profiles/5x1-backup.json` | Experiment: the three boards indexed, and the screen as a browser drew it |
 
 ## Cloud
 
@@ -157,7 +157,7 @@ wherever they turn up. That is all it knows to mask: read its output before you 
 | The cloud names follow from the region: `https://{region}.jibo.io` and `wss://{region}-socket.jibo.io` for the cloud client; the speech hub's name per region | `profiles/phoenix.json` | Image: `@jibo/jibo-server-client/lib/region_config.json`, `jibo-jetstream-service.json`, `jibo-server-service.json` |
 | The cloud client trusts only the authorities in `lib/http/phoenix-ca.pem` beside it (six copies); native services use the system bundle | `profiles/phoenix.json` (`cloud.trust`) | Image: `@jibo/jibo-server-client/lib/http/node.js`; `/etc/ssl/cert.pem`. Experiment: with the emulator's authority appended, the robot's services complete their requests |
 | Requests are signed with AWS Signature Version 4 | `bridge/cloud.py` | Image: the `aws4` module and the client's signers. The algorithm: Amazon's public documentation and test vectors. Experiment: the gateway reproduces every signature the robot sends |
-| With keys for a cloud that knows it, the main skill leaves its start-up picture and shows "Touch", then the eye | `profiles/be.json` | Experiment |
+| With keys for a cloud that knows it, the main skill leaves its start-up picture and shows "Touch", then the eye | `profiles/5x1-backup.json` | Experiment |
 
 ## Sound
 

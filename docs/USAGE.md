@@ -89,9 +89,12 @@ describes the rest of that interface.
 
 ## Speed
 
-The robot runs at half speed (`"timescale": 2` in its profile): its clock runs half as fast as
+The Phoenix image runs at half speed (`"timescale": 2` in its profile): its clock runs half as fast as
 yours, and everything takes twice as long. That way it speaks, moves and listens without
 falling behind.
+
+A copy of your own robot runs in real time, which asks more of the computer. If it talks slowly or
+misses what you say, set `"timescale"` to 2 in its profile.
 
 To try real time for one start:
 
